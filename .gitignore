@@ -13,5 +13,8 @@ bld/
 [Oo]bj/
 .qtc_clangd/
 *vc*proj*
-/Makefile*
+Makefile*
+*.sln
+.qmake.stash
 *.pdb
+scripts/local-env.*

@@ -11,5 +11,8 @@ Image file parsing with no image library: Qt Core and Gui, and the `cpputils` an
 | `ExifTagNames.h` | the specification name of a tag |
 | `CaptureMetadata.h` | the common capture fields decoded, and English names for EXIF codes |
 
-Build: `image-metadata.pro`, a static library. The tests in `tests/` have no runner here: the project that uses this
-library compiles them in, with `tests/data/samples.qrc`.
+Build: `image-metadata.pro`, a static library.
+
+Tests: `scripts/run_tests.bat` (Windows) or `scripts/run_tests.sh` builds `tests/tests.pro`, the test app with the libraries it links, and runs it.
+The Qt kit comes from `QT_ROOT_DIR` or a git-ignored `scripts/local-env.ps1` / `local-env.sh`. A host project may compile the test
+sources in `tests/image-metadata_test` into its own test binary instead.
