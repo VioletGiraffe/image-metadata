@@ -90,7 +90,7 @@ std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg)
 {
 	std::optional<JpegTraits> traits;
 	int restartInterval = 0; // DRI may precede the frame header
-	const bool reachedScan = forEachJpegSegment(jpeg, [&](uchar marker, QByteArrayView payload) {
+	const JpegWalk walk = forEachJpegSegment(jpeg, [&](uchar marker, QByteArrayView payload) {
 		if (isFrameHeader(marker) && !traits)
 		{
 			traits = frameTraits(marker, payload);
@@ -100,22 +100,21 @@ std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg)
 			restartInterval = qFromBigEndian<uint16_t>(payload.data());
 		return true;
 	});
-	if (!reachedScan || !traits)
+	if (walk.end != JpegWalkEnd::Scan || !traits)
 		return std::nullopt;
 
 	traits->restartInterval = restartInterval;
 	return traits;
 }
 
-QSize readJpegUprightSize(QByteArrayView jpeg) noexcept
+JpegUprightSizeRead JpegUprightSizeReader::read(QByteArrayView data) noexcept
 {
-	std::optional<QImageIOHandler::Transformations> orientation;
 	QSize stored;
-	forEachJpegSegment(jpeg, [&](uchar marker, QByteArrayView payload) {
-		if (marker == 0xE1 && !orientation) // APP1
+	const auto visit = [&](uchar marker, QByteArrayView payload) {
+		if (marker == 0xE1 && !_orientation) // APP1
 		{
 			if (const std::optional<ExifMetadata> exif = readExifApp1(payload))
-				orientation = exif->orientation;
+				_orientation = exif->orientation;
 		}
 		else if (isFrameHeader(marker))
 		{
@@ -124,8 +123,19 @@ QSize readJpegUprightSize(QByteArrayView jpeg) noexcept
 			return false;
 		}
 		return true;
-	});
-	return orientation && orientation->testFlag(QImageIOHandler::TransformationRotate90) ? stored.transposed() : stored;
+	};
+	const JpegWalk walk = forEachJpegSegment(data, visit, _position == 0 ? 2 : 0); // the first data starts with SOI
+	if (walk.end == JpegWalkEnd::Truncated)
+	{
+		_position += walk.position;
+		return { .requiredSize = walk.requiredSize };
+	}
+	return { .size = _orientation && _orientation->testFlag(QImageIOHandler::TransformationRotate90) ? stored.transposed() : stored };
+}
+
+QSize readJpegUprightSize(QByteArrayView jpeg) noexcept
+{
+	return JpegUprightSizeReader{}.read(jpeg).size;
 }
 
 } // namespace ImageMetadata

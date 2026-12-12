@@ -4,6 +4,7 @@
 
 DISABLE_COMPILER_WARNINGS
 #include <QByteArrayView>
+#include <QImageIOHandler>
 #include <QSize>
 #include <QtEndian>
 RESTORE_COMPILER_WARNINGS
@@ -14,15 +15,38 @@ RESTORE_COMPILER_WARNINGS
 
 namespace ImageMetadata {
 
-// Calls visit(marker, payload) for each segment before the image data, payload following the length field, until visit returns false.
-// True when the walk reaches SOS, where the image data starts. jpeg starts with SOI.
-template <typename Visitor>
-bool forEachJpegSegment(QByteArrayView jpeg, const Visitor& visit)
+enum class JpegWalkEnd : uint8_t
 {
-	// After SOI, each marker is FF, its code and a big-endian length that counts itself
-	qsizetype pos = 2;
-	while (pos + 4 <= jpeg.size() && static_cast<uchar>(jpeg[pos]) == 0xFF)
+	Scan,      // reached SOS, where the image data starts
+	Stopped,   // the visitor returned false
+	Truncated, // the data ends inside a marker or a segment
+	Invalid,   // a byte that starts no marker, a segment length below 2, or EOI before the scan
+};
+
+// A marker's two bytes and the most its length field counts
+inline constexpr qsizetype MaxJpegSegmentSize = 2 + 0xFFFF;
+
+struct JpegWalk
+{
+	JpegWalkEnd end;
+	// Truncated: the offset of the marker the data ends in, and the data size from there that lets the walk go on: more than the data
+	// holds, at most MaxJpegSegmentSize
+	qsizetype position = 0;
+	qsizetype requiredSize = 0;
+};
+
+// Calls visit(marker, payload) for each segment before the image data, payload following the length field, until visit returns false.
+// start: a marker's offset in jpeg; the default follows SOI.
+template <typename Visitor>
+JpegWalk forEachJpegSegment(QByteArrayView jpeg, const Visitor& visit, qsizetype start = 2)
+{
+	// Each marker is FF, its code and a big-endian length that counts itself
+	qsizetype pos = start;
+	while (pos + 4 <= jpeg.size())
 	{
+		if (static_cast<uchar>(jpeg[pos]) != 0xFF)
+			return { JpegWalkEnd::Invalid };
+
 		const uchar marker = static_cast<uchar>(jpeg[pos + 1]);
 		if (marker == 0xFF) // fill byte
 		{
@@ -30,19 +54,21 @@ bool forEachJpegSegment(QByteArrayView jpeg, const Visitor& visit)
 			continue;
 		}
 		if (marker == 0xDA) // SOS
-			return true;
+			return { JpegWalkEnd::Scan };
 		if (marker == 0xD9) // EOI
-			return false;
+			return { JpegWalkEnd::Invalid };
 
 		const qsizetype length = qFromBigEndian<uint16_t>(jpeg.data() + pos + 2);
-		if (length < 2 || pos + 2 + length > jpeg.size())
-			return false;
+		if (length < 2)
+			return { JpegWalkEnd::Invalid };
+		if (pos + 2 + length > jpeg.size())
+			return { JpegWalkEnd::Truncated, pos, 2 + length };
 		if (!visit(marker, jpeg.sliced(pos + 4, length - 2)))
-			return false;
+			return { JpegWalkEnd::Stopped };
 
 		pos += 2 + length;
 	}
-	return false;
+	return { JpegWalkEnd::Truncated, pos, 4 };
 }
 
 struct JpegComponent
@@ -75,8 +101,28 @@ struct JpegTraits
 
 // Empty unless jpeg holds a valid frame header and its segments reach the first scan. jpeg starts with SOI.
 [[nodiscard]] std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg);
-// The frame's size with the orientation of the first EXIF before it applied; empty without a frame header. Reads up to the frame header.
-// jpeg starts with SOI.
+
+struct JpegUprightSizeRead
+{
+	QSize size;                 // the frame's, with the orientation of the first EXIF before it applied
+	qsizetype requiredSize = 0; // 0 unless the data ends before the frame header's end: as JpegWalk's, counted from position()
+};
+
+// Reads a JPEG up to its frame header from data that arrives in pieces, each piece parsed once
+class JpegUprightSizeReader
+{
+public:
+	// data: the JPEG from position() on; the JPEG starts with SOI. Empty size without a frame header.
+	[[nodiscard]] JpegUprightSizeRead read(QByteArrayView data) noexcept;
+	// The JPEG's offset the next read's data starts at
+	[[nodiscard]] qsizetype position() const noexcept { return _position; }
+
+private:
+	qsizetype _position = 0;
+	std::optional<QImageIOHandler::Transformations> _orientation;
+};
+
+// As JpegUprightSizeReader, from the whole data. jpeg starts with SOI.
 [[nodiscard]] QSize readJpegUprightSize(QByteArrayView jpeg) noexcept;
 
 } // namespace ImageMetadata

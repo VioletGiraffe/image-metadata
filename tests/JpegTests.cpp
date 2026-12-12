@@ -9,6 +9,7 @@
 #include <QSize>
 #include <QString>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <utility>
@@ -228,4 +229,59 @@ TEST_CASE("readJpegUprightSize: the frame's size turned by the first EXIF's orie
 
 	CHECK(readJpegUprightSize(jpegFile({})).isEmpty());
 	CHECK(readJpegUprightSize(Soi + frame.first(8)).isEmpty());
+}
+
+TEST_CASE("JpegUprightSizeReader: where to continue when the data ends before the frame header", "[jpeg]")
+{
+	const QByteArray exif = exifSegment(exifTiff(ByteOrder::Little, { { OrientationTag, 6 } }));
+	const QByteArray app1 = segment(0xE1, QByteArray(1000, 'x'));
+	const QByteArray frame = frameSegment(0xC0, FrameSize, Yuv420);
+	const QByteArray whole = jpegFile(exif + app1 + frame);
+	const qsizetype app1Start = Soi.size() + exif.size(), frameStart = app1Start + app1.size(), frameEnd = frameStart + frame.size();
+
+	// Required: a marker and its length first, then the whole segment
+	for (qsizetype cut = app1Start; cut < frameEnd; ++cut)
+	{
+		CAPTURE(cut);
+		JpegUprightSizeReader reader;
+		const JpegUprightSizeRead read = reader.read(QByteArrayView{ whole }.first(cut));
+		CHECK(read.size.isEmpty());
+
+		const qsizetype segmentStart = cut < frameStart ? app1Start : frameStart;
+		CHECK(reader.position() == segmentStart);
+		CHECK(read.requiredSize == (cut < segmentStart + 4 ? 4 : cut < frameStart ? app1.size() : frame.size()));
+
+		// The orientation read before the cut applies
+		CHECK(reader.read(QByteArrayView{ whole }.sliced(reader.position())).size == FrameSize.transposed());
+	}
+	CHECK(JpegUprightSizeReader{}.read(QByteArrayView{ whole }.first(frameEnd)).requiredSize == 0);
+
+	SECTION("nothing required from data that cannot continue")
+	{
+		CHECK(JpegUprightSizeReader{}.read(Soi + QByteArray{ "\x12\x34\x56\x78" }).requiredSize == 0);   // no marker
+		CHECK(JpegUprightSizeReader{}.read(Soi + QByteArray{ "\xFF\xE1\x00\x01", 4 }).requiredSize == 0); // a length below 2
+		CHECK(JpegUprightSizeReader{}.read(jpegFile({})).requiredSize == 0);                               // the scan without a frame header
+		CHECK(JpegUprightSizeReader{}.read(Soi + frameSegment(0xC0, QSize{ FrameSize.width(), 0 }, Yuv420)).requiredSize == 0); // the height a DNL sets
+	}
+}
+
+TEST_CASE("JpegUprightSizeReader: a header of many small segments read window by window", "[jpeg]")
+{
+	// 100000 empty COM segments: a header of 400 KB
+	const QByteArray comments = QByteArray{ "\xFF\xFE\x00\x02", 4 }.repeated(100000);
+	const QByteArray whole = jpegFile(comments + frameSegment(0xC0, FrameSize, Yuv420));
+
+	constexpr qsizetype window = 128 * 1024;
+	JpegUprightSizeReader reader;
+	JpegUprightSizeRead read;
+	int reads = 0;
+	do
+	{
+		REQUIRE(reads < 10);
+		const qsizetype position = reader.position();
+		read = reader.read(QByteArrayView{ whole }.sliced(position, std::min(window, whole.size() - position)));
+		++reads;
+	} while (read.requiredSize > 0);
+	CHECK(read.size == FrameSize);
+	CHECK(reads == 4);
 }
