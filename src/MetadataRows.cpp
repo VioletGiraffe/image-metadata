@@ -289,7 +289,6 @@ MetadataGroup jpegParametersGroup(const JpegTraits& traits)
 		{ QObject::tr("Coding process"), codingProcessText(traits) },
 		{ QObject::tr("Entropy coding"), entropyCodingText(traits) },
 		{ QObject::tr("Chroma subsampling"), chromaSubsamplingText(traits) },
-		{ QObject::tr("Components"), QString::number(traits.components.size()) },
 		{ QObject::tr("Restart markers"), restartInterval > 0 ? QObject::tr("Every %n MCUs", nullptr, restartInterval) : QObject::tr("None") },
 	} };
 }
@@ -316,6 +315,37 @@ QString bitDepthText(const BitDepth& depth)
 		break;
 	}
 	return (raw ? QObject::tr("%1-bit float (sensor)") : QObject::tr("%1-bit float per channel")).arg(bits);
+}
+
+QString channelsText(const Channels& channels)
+{
+	const QString model = [&] {
+		switch (channels.model)
+		{
+		case Channels::Model::Gray:
+			return QObject::tr("gray");
+		case Channels::Model::Rgb:
+			return QStringLiteral("RGB");
+		case Channels::Model::Palette:
+			return QObject::tr("palette");
+		case Channels::Model::YCbCr:
+			return QStringLiteral("YCbCr");
+		case Channels::Model::Cmyk:
+			return QStringLiteral("CMYK");
+		case Channels::Model::Ycck:
+			return QStringLiteral("YCCK");
+		case Channels::Model::Lab:
+			break;
+		}
+		return QStringLiteral("Lab");
+	}();
+
+	QString description = model;
+	if (channels.alpha)
+		description = QObject::tr("%1 + alpha").arg(model);
+	else if (channels.transparency)
+		description = QObject::tr("%1 + transparency").arg(model);
+	return QStringLiteral("%1 (%2)").arg(channels.count).arg(description);
 }
 
 QString exifCodeText(uint16_t code, std::string_view (*name)(uint16_t) noexcept)

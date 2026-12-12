@@ -7,6 +7,7 @@ DISABLE_COMPILER_WARNINGS
 RESTORE_COMPILER_WARNINGS
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <iterator>
@@ -21,12 +22,35 @@ namespace {
 
 constexpr QByteArrayView ExifHeader{ "Exif\0\0", 6 };
 constexpr QByteArrayView PngSignature{ "\x89PNG\r\n\x1A\n", 8 };
-constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricInterpretationTag = 0x0106, SampleFormatTag = 0x0153, InterColorProfileTag = 0x8773;
+constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricInterpretationTag = 0x0106, SamplesPerPixelTag = 0x0115, InkSetTag = 0x014C,
+	ExtraSamplesTag = 0x0152, SampleFormatTag = 0x0153, InterColorProfileTag = 0x8773;
 
 // A PNG's eXIf or a WebP's EXIF chunk: a TIFF structure, after APP1's header when the writer added one
 ExifTags exifTagsFromChunk(QByteArrayView chunk)
 {
 	return chunk.startsWith(ExifHeader) ? exifTagsFromApp1(chunk) : exifTagsFromTiff(chunk);
+}
+
+// Absent for JpegColorSpace::Other
+std::optional<Channels> jpegChannels(const JpegTraits& traits)
+{
+	const int count = static_cast<int>(traits.components.size());
+	switch (traits.colorSpace)
+	{
+	case JpegColorSpace::Gray:
+		return Channels{ .count = count, .model = Channels::Model::Gray };
+	case JpegColorSpace::YCbCr:
+		return Channels{ .count = count, .model = Channels::Model::YCbCr };
+	case JpegColorSpace::Rgb:
+		return Channels{ .count = count, .model = Channels::Model::Rgb };
+	case JpegColorSpace::Cmyk:
+		return Channels{ .count = count, .model = Channels::Model::Cmyk };
+	case JpegColorSpace::Ycck:
+		return Channels{ .count = count, .model = Channels::Model::Ycck };
+	case JpegColorSpace::Other:
+		break;
+	}
+	return std::nullopt;
 }
 
 EmbeddedMetadata readJpeg(QByteArrayView jpeg)
@@ -54,19 +78,23 @@ EmbeddedMetadata readJpeg(QByteArrayView jpeg)
 			metadata.iccProfile.append(part);
 	}
 
-	if (const std::optional<JpegTraits> traits = readJpegTraits(jpeg); traits && traits->precision > 0)
-		metadata.bitDepth = BitDepth{ .bits = traits->precision };
+	if (const std::optional<JpegTraits> traits = readJpegTraits(jpeg))
+	{
+		if (traits->precision > 0)
+			metadata.bitDepth = BitDepth{ .bits = traits->precision };
+		metadata.channels = jpegChannels(*traits);
+	}
 	return metadata;
 }
 
-// IFD0's integers for tag: { fallback } without the entry, empty when the entry holds no integers
-std::vector<int64_t> ifd0Integers(const ExifTags& tags, uint16_t tag, int64_t fallback)
+// IFD0's integers for tag: absent without the entry, empty when the entry holds no integers
+std::optional<std::vector<int64_t>> ifd0Integers(const ExifTags& tags, uint16_t tag)
 {
 	const auto entry = std::ranges::find_if(tags.entries, [tag](const ExifEntry& candidate) {
 		return candidate.directory == ExifDirectory::Ifd0 && candidate.tag == tag;
 	});
 	if (entry == tags.entries.end())
-		return { fallback };
+		return std::nullopt;
 
 	ExifValue value = exifEntryValue(*entry, tags.littleEndian);
 	std::vector<int64_t>* const integers = std::get_if<std::vector<int64_t>>(&value);
@@ -80,17 +108,63 @@ std::optional<BitDepth> tiffBitDepth(const ExifTags& tags)
 		return !values.empty() && std::ranges::adjacent_find(values, std::ranges::not_equal_to{}) == values.end();
 	};
 	// The fallbacks are TIFF's defaults
-	const std::vector<int64_t> bits = ifd0Integers(tags, BitsPerSampleTag, 1), formats = ifd0Integers(tags, SampleFormatTag, 1);
+	const std::vector<int64_t> bits = ifd0Integers(tags, BitsPerSampleTag).value_or(std::vector<int64_t>{ 1 });
+	const std::vector<int64_t> formats = ifd0Integers(tags, SampleFormatTag).value_or(std::vector<int64_t>{ 1 });
 	if (!equalValues(bits) || !equalValues(formats) || bits.front() < 1 || bits.front() > 64)
 		return std::nullopt;
 
 	const int bitCount = static_cast<int>(bits.front());
-	if (const std::vector<int64_t> photometric = ifd0Integers(tags, PhotometricInterpretationTag, 0); !photometric.empty() && photometric.front() == 3) // palette
+	if (const std::optional<std::vector<int64_t>> photometric = ifd0Integers(tags, PhotometricInterpretationTag); photometric && photometric->size() == 1
+		&& photometric->front() == 3) // palette
+	{
 		return BitDepth{ .bits = bitCount, .unit = BitDepth::Unit::PaletteIndex };
+	}
 
 	const int64_t format = formats.front();
 	const bool formatKnown = format >= 1 && format <= 3; // 4 is "undefined"
 	return BitDepth{ .bits = bitCount, .format = formatKnown ? std::optional{ static_cast<SampleFormat>(format) } : std::nullopt };
+}
+
+// Absent without PhotometricInterpretation, for one Channels does not name, or where the color samples do not match it
+std::optional<Channels> tiffChannels(const ExifTags& tags)
+{
+	const std::vector<int64_t> samples = ifd0Integers(tags, SamplesPerPixelTag).value_or(std::vector<int64_t>{ 1 }); // TIFF's default
+	const std::optional<std::vector<int64_t>> photometric = ifd0Integers(tags, PhotometricInterpretationTag);
+	const std::vector<int64_t> extraSamples = ifd0Integers(tags, ExtraSamplesTag).value_or(std::vector<int64_t>{});
+	if (samples.size() != 1 || !photometric || photometric->size() != 1)
+		return std::nullopt;
+
+	const int64_t count = samples.front(), colorCount = count - std::ssize(extraSamples);
+	// The color samples Model needs: Lab may be lightness only
+	const auto model = [&]() -> std::optional<Channels::Model> {
+		switch (photometric->front())
+		{
+		case 0: // WhiteIsZero
+		case 1: // BlackIsZero
+			return colorCount == 1 ? std::optional{ Channels::Model::Gray } : std::nullopt;
+		case 2:
+			return colorCount == 3 ? std::optional{ Channels::Model::Rgb } : std::nullopt;
+		case 3:
+			return colorCount == 1 ? std::optional{ Channels::Model::Palette } : std::nullopt;
+		case 5: // separated: CMYK unless InkSet names other inks
+			return colorCount == 4 && ifd0Integers(tags, InkSetTag).value_or(std::vector<int64_t>{ 1 }) == std::vector<int64_t>{ 1 }
+				? std::optional{ Channels::Model::Cmyk } : std::nullopt;
+		case 6:
+			return colorCount == 3 ? std::optional{ Channels::Model::YCbCr } : std::nullopt;
+		case 8:  // CIELab
+		case 9:  // ICCLab
+		case 10: // ITULab
+			return colorCount == 1 || colorCount == 3 ? std::optional{ Channels::Model::Lab } : std::nullopt;
+		default:
+			return std::nullopt;
+		}
+	}();
+	if (!model)
+		return std::nullopt;
+
+	// ExtraSamples 1 and 2: associated and unassociated alpha
+	const bool alpha = !extraSamples.empty() && (extraSamples.front() == 1 || extraSamples.front() == 2);
+	return Channels{ .count = static_cast<int>(count), .model = *model, .alpha = alpha };
 }
 
 EmbeddedMetadata readTiff(QByteArrayView tiff)
@@ -103,12 +177,15 @@ EmbeddedMetadata readTiff(QByteArrayView tiff)
 		metadata.iccProfile = profile->value;
 
 	metadata.bitDepth = tiffBitDepth(metadata.exif);
-	if (metadata.bitDepth)
-	{
-		std::erase_if(metadata.exif.entries, [](const ExifEntry& entry) {
-			return entry.directory == ExifDirectory::Ifd0 && (entry.tag == BitsPerSampleTag || entry.tag == SampleFormatTag);
-		});
-	}
+	metadata.channels = tiffChannels(metadata.exif);
+	// The tags bitDepth and channels hold
+	const bool hasBitDepth = metadata.bitDepth.has_value(), hasChannels = metadata.channels.has_value();
+	std::erase_if(metadata.exif.entries, [&](const ExifEntry& entry) {
+		if (entry.directory != ExifDirectory::Ifd0)
+			return false;
+		return (hasBitDepth && (entry.tag == BitsPerSampleTag || entry.tag == SampleFormatTag))
+			|| (hasChannels && (entry.tag == SamplesPerPixelTag || entry.tag == PhotometricInterpretationTag || entry.tag == ExtraSamplesTag));
+	});
 	return metadata;
 }
 
@@ -125,10 +202,31 @@ QByteArray iccProfileFromIccp(QByteArrayView chunk)
 	return qUncompress(compressed);
 }
 
+// IHDR's color type; absent for a value the specification does not define
+std::optional<Channels> pngChannels(uchar colorType)
+{
+	switch (colorType)
+	{
+	case 0:
+		return Channels{ .count = 1, .model = Channels::Model::Gray };
+	case 2:
+		return Channels{ .count = 3, .model = Channels::Model::Rgb };
+	case 3:
+		return Channels{ .count = 1, .model = Channels::Model::Palette };
+	case 4:
+		return Channels{ .count = 2, .model = Channels::Model::Gray, .alpha = true };
+	case 6:
+		return Channels{ .count = 4, .model = Channels::Model::Rgb, .alpha = true };
+	default:
+		return std::nullopt;
+	}
+}
+
 EmbeddedMetadata readPng(QByteArrayView png)
 {
 	// After the signature, each chunk is its data's big-endian length, its type, the data, then a CRC
 	EmbeddedMetadata metadata;
+	bool hasTransparencyChunk = false;
 	for (qsizetype pos = PngSignature.size(); pos + 12 <= png.size();)
 	{
 		const qsizetype length = qFromBigEndian<uint32_t>(png.data() + pos);
@@ -136,12 +234,16 @@ EmbeddedMetadata readPng(QByteArrayView png)
 			break;
 
 		const QByteArrayView type = png.sliced(pos + 4, 4), data = png.sliced(pos + 8, length);
-		if (type == "IHDR" && length >= 13 && data[8] != 0) // the width, the height, the bit depth, then the color type
+		if (type == "IHDR" && length >= 13) // the width, the height, the bit depth, then the color type
 		{
-			constexpr uchar PaletteColorType = 3;
-			const bool palette = static_cast<uchar>(data[9]) == PaletteColorType;
-			metadata.bitDepth = BitDepth{ .bits = static_cast<uchar>(data[8]), .unit = palette ? BitDepth::Unit::PaletteIndex : BitDepth::Unit::Channel };
+			const uchar bits = static_cast<uchar>(data[8]), colorType = static_cast<uchar>(data[9]);
+			metadata.channels = pngChannels(colorType);
+			const bool palette = metadata.channels && metadata.channels->model == Channels::Model::Palette;
+			if (bits != 0)
+				metadata.bitDepth = BitDepth{ .bits = bits, .unit = palette ? BitDepth::Unit::PaletteIndex : BitDepth::Unit::Channel };
 		}
+		else if (type == "tRNS")
+			hasTransparencyChunk = true;
 		else if (type == "eXIf")
 			metadata.exif = exifTagsFromChunk(data);
 		else if (type == "iCCP")
@@ -151,26 +253,161 @@ EmbeddedMetadata readPng(QByteArrayView png)
 
 		pos += 12 + length;
 	}
+
+	// The specification allows tRNS only for color types without alpha
+	if (metadata.channels && hasTransparencyChunk && !metadata.channels->alpha)
+		metadata.channels->transparency = true;
 	return metadata;
+}
+
+// Each chunk is its type, its data's little-endian size, then the data, padded to an even size
+template <typename Visitor>
+void forEachRiffChunk(QByteArrayView chunks, const Visitor& visit)
+{
+	for (qsizetype pos = 0; pos + 8 <= chunks.size();)
+	{
+		const qsizetype size = qFromLittleEndian<uint32_t>(chunks.data() + pos + 4);
+		if (size > chunks.size() - pos - 8)
+			break;
+
+		visit(chunks.sliced(pos, 4), chunks.sliced(pos + 8, size));
+		pos += 8 + size + size % 2;
+	}
 }
 
 EmbeddedMetadata readWebP(QByteArrayView webp)
 {
-	// After the RIFF header, each chunk is its type, its data's little-endian size, then the data, padded to an even size
 	EmbeddedMetadata metadata{ .bitDepth = BitDepth{ .bits = 8 } }; // both of WebP's codecs, lossy and lossless, are 8-bit only
-	for (qsizetype pos = 12; pos + 8 <= webp.size();)
-	{
-		const qsizetype size = qFromLittleEndian<uint32_t>(webp.data() + pos + 4);
-		if (size > webp.size() - pos - 8)
-			break;
+	// The first image's codec: lossy VP8 codes YCbCr, lossless VP8L codes RGB
+	std::optional<bool> lossless;
+	bool alpha = false;
+	const auto addImageChunk = [&](QByteArrayView type, QByteArrayView data) {
+		if (type == "VP8 " && !lossless)
+			lossless = false;
+		else if (type == "VP8L" && !lossless)
+		{
+			lossless = true;
+			// The signature byte 0x2F, then 14 bits each of the width and the height, less one, then the alpha flag
+			if (data.size() >= 5 && static_cast<uchar>(data[0]) == 0x2F && ((qFromLittleEndian<uint32_t>(data.data() + 1) >> 28) & 1) != 0)
+				alpha = true;
+		}
+		else if (type == "ALPH") // a lossy image's alpha
+			alpha = true;
+	};
 
-		const QByteArrayView type = webp.sliced(pos, 4), data = webp.sliced(pos + 8, size);
+	forEachRiffChunk(webp.sliced(12), [&](QByteArrayView type, QByteArrayView data) {
 		if (type == "EXIF")
 			metadata.exif = exifTagsFromChunk(data);
 		else if (type == "ICCP")
 			metadata.iccProfile = data.toByteArray();
+		else if (type == "VP8X" && !data.empty() && (static_cast<uchar>(data[0]) & 0x10) != 0) // the alpha flag
+			alpha = true;
+		else if (type == "ANMF" && !lossless && data.size() > 16) // an animation frame: its position, size, duration and flags, then its image chunks
+			forEachRiffChunk(data.sliced(16), addImageChunk);
+		else
+			addImageChunk(type, data);
+	});
 
-		pos += 8 + size + size % 2;
+	if (lossless)
+		metadata.channels = Channels{ .count = alpha ? 4 : 3, .model = *lossless ? Channels::Model::Rgb : Channels::Model::YCbCr, .alpha = alpha };
+	return metadata;
+}
+
+// The logical screen descriptor (its packed flags at offset 10), the global color table, then blocks up to the trailer
+EmbeddedMetadata readGif(QByteArrayView gif)
+{
+	// A color table's packed flags: present in bit 7, 2^(n + 1) entries for n in bits 0 to 2
+	const auto tableBits = [](char packed) {
+		const auto flags = static_cast<uchar>(packed);
+		return (flags & 0x80) != 0 ? std::optional<int>{ (flags & 7) + 1 } : std::nullopt;
+	};
+
+	EmbeddedMetadata metadata;
+	if (gif.size() < 13)
+		return metadata;
+
+	std::optional<int> paletteBits = tableBits(gif[10]);
+	bool transparency = false;
+	// Up to the first image: a Graphic Control Extension before it states its transparency; its local table stands in for a missing global one
+	for (qsizetype pos = 13 + (paletteBits ? 3 << *paletteBits : 0); pos < gif.size();)
+	{
+		const auto block = static_cast<uchar>(gif[pos]);
+		if (block == 0x2C) // an image descriptor: the position, the size, then the packed flags
+		{
+			if (!paletteBits && pos + 10 <= gif.size())
+				paletteBits = tableBits(gif[pos + 9]);
+			break;
+		}
+		if (block != 0x21 || pos + 2 > gif.size()) // anything but an extension: the trailer, or data that does not parse
+			break;
+
+		// An extension: its label, then sub-blocks, each its size and its data, up to a zero size
+		const auto label = static_cast<uchar>(gif[pos + 1]);
+		pos += 2;
+		for (bool first = true; pos < gif.size() && gif[pos] != 0; first = false)
+		{
+			const qsizetype size = static_cast<uchar>(gif[pos]);
+			if (label == 0xF9 && first && size >= 4 && pos + 1 + size <= gif.size()) // Graphic Control Extension: packed flags, bit 0 transparency
+				transparency = (static_cast<uchar>(gif[pos + 1]) & 1) != 0;
+			pos += 1 + size;
+		}
+		++pos; // the zero size
+	}
+
+	if (paletteBits)
+	{
+		metadata.bitDepth = BitDepth{ .bits = *paletteBits, .unit = BitDepth::Unit::PaletteIndex };
+		metadata.channels = Channels{ .count = 1, .model = Channels::Model::Palette, .transparency = transparency };
+	}
+	return metadata;
+}
+
+// The 14-byte file header, then the DIB header, its size first. Follows Qt's BMP reader:
+// - only the header sizes it reads: 12, 40, 64, 108 and 124, and the bit count and compression pairs it decodes;
+// - alpha only where it reads alpha.
+EmbeddedMetadata readBmp(QByteArrayView bmp)
+{
+	EmbeddedMetadata metadata;
+	if (bmp.size() < 18)
+		return metadata;
+
+	const uint32_t headerSize = qFromLittleEndian<uint32_t>(bmp.data() + 14);
+	const bool core = headerSize == 12; // 16-bit width and height, the planes, then the bit count
+	if (!core && headerSize != 40 && headerSize != 64 && headerSize != 108 && headerSize != 124)
+		return metadata;
+	if (bmp.size() < (core ? 26 : 34))
+		return metadata;
+
+	const int bitCount = qFromLittleEndian<uint16_t>(bmp.data() + (core ? 24 : 28));
+	constexpr uint32_t Uncompressed = 0, Rle8 = 1, Rle4 = 2, BitFields = 3;
+	const uint32_t compression = core ? Uncompressed : qFromLittleEndian<uint32_t>(bmp.data() + 30);
+	if ((bitCount == 1 || bitCount == 4 || bitCount == 8)
+		&& (compression == Uncompressed || (bitCount == 4 && compression == Rle4) || (bitCount == 8 && compression == Rle8)))
+	{
+		metadata.bitDepth = BitDepth{ .bits = bitCount, .unit = BitDepth::Unit::PaletteIndex };
+		metadata.channels = Channels{ .count = 1, .model = Channels::Model::Palette };
+		return metadata;
+	}
+
+	// The red, green, blue and alpha masks: in the header from version 4 (108 bytes), else the first three right after the header
+	const bool masksInHeader = headerSize >= 108;
+	const qsizetype masksOffset = masksInHeader ? 54 : 14 + headerSize;
+	const auto mask = [&](qsizetype index) { return qFromLittleEndian<uint32_t>(bmp.data() + masksOffset + 4 * index); };
+	if (compression == Uncompressed && (bitCount == 16 || bitCount == 24 || bitCount == 32))
+	{
+		// 16 bits: 5 per color, the top bit unused. 32 bits: the top byte is alpha only where a version 4 header's mask says so.
+		const bool alpha = bitCount == 32 && masksInHeader && bmp.size() >= 70 && mask(3) == 0xFF000000;
+		metadata.bitDepth = BitDepth{ .bits = bitCount == 16 ? 5 : 8 };
+		metadata.channels = Channels{ .count = alpha ? 4 : 3, .model = Channels::Model::Rgb, .alpha = alpha };
+	}
+	else if (compression == BitFields && (bitCount == 16 || bitCount == 32) && bmp.size() >= masksOffset + (masksInHeader ? 16 : 12))
+	{
+		std::vector<int> maskBits{ std::popcount(mask(0)), std::popcount(mask(1)), std::popcount(mask(2)) };
+		if (masksInHeader && mask(3) != 0)
+			maskBits.push_back(std::popcount(mask(3)));
+		metadata.channels = Channels{ .count = static_cast<int>(maskBits.size()), .model = Channels::Model::Rgb, .alpha = maskBits.size() == 4 };
+		if (std::ranges::adjacent_find(maskBits, std::ranges::not_equal_to{}) == maskBits.end() && maskBits.front() > 0)
+			metadata.bitDepth = BitDepth{ .bits = maskBits.front() };
 	}
 	return metadata;
 }
@@ -187,6 +424,10 @@ EmbeddedMetadata readEmbeddedMetadata(QByteArrayView file)
 		return readPng(file);
 	if (file.size() >= 12 && file.startsWith("RIFF") && file.sliced(8, 4) == "WEBP")
 		return readWebP(file);
+	if (file.startsWith("GIF87a") || file.startsWith("GIF89a"))
+		return readGif(file);
+	if (file.startsWith("BM"))
+		return readBmp(file);
 	return {};
 }
 

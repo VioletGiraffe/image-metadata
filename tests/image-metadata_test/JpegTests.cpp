@@ -131,6 +131,9 @@ TEST_CASE("readJpegTraits: sample files from other encoders", "[jpeg]")
 		CHECK(traits->storedSize == sample.size);
 		CHECK(traits->precision == 8);
 		CHECK(traits->components.size() == sample.componentCount);
+		// libjpeg writes CMYK as YCCK, marked by Adobe transform 2
+		const JpegColorSpace colorSpace = sample.componentCount == 1 ? JpegColorSpace::Gray : sample.componentCount == 3 ? JpegColorSpace::YCbCr : JpegColorSpace::Ycck;
+		CHECK(traits->colorSpace == colorSpace);
 		CHECK(traits->chromaSubsampling() == sample.subsampling);
 		CHECK(traits->baseline == (!sample.progressive && !sample.arithmetic));
 		CHECK(traits->progressive == sample.progressive);
@@ -307,6 +310,34 @@ TEST_CASE("readJpegUprightSize: the frame's size turned by the first EXIF's orie
 
 	CHECK(readJpegUprightSize(jpegFile({})).isEmpty());
 	CHECK(readJpegUprightSize(Soi + frame.first(8)).isEmpty());
+}
+
+TEST_CASE("readJpegTraits color space: JFIF and Adobe segments first; then the component IDs; lossless frames RGB", "[jpeg]")
+{
+	// A frame header with the given component IDs, each sampled 1x1
+	const auto frame = [](uint8_t marker, QByteArrayView ids) {
+		QByteArray payload{ "\x08\x00\x10\x00\x10", 5 };
+		payload += static_cast<char>(ids.size());
+		for (const char id : ids)
+			payload += QByteArray{ 1, id } + QByteArray{ "\x11\x00", 2 };
+		return segment(marker, payload);
+	};
+	const QByteArray jfif = segment(0xE0, QByteArray{ "JFIF\0\x01\x01\0\0\x01\0\x01\0\0", 14 });
+	const auto adobe = [](char transform) { return segment(0xEE, QByteArray{ "Adobe\0\x64\0\0\0\0", 11 } + transform); };
+	const auto colorSpaceOf = [](const QByteArray& segments) { return traitsOf(segments).colorSpace; };
+
+	CHECK(colorSpaceOf(frame(0xC0, "\x01")) == JpegColorSpace::Gray);
+	CHECK(colorSpaceOf(frame(0xC0, "\x01\x02\x03")) == JpegColorSpace::YCbCr);
+	CHECK(colorSpaceOf(frame(0xC0, "RGB")) == JpegColorSpace::Rgb);
+	CHECK(colorSpaceOf(frame(0xC3, "\x01\x02\x03")) == JpegColorSpace::Rgb);
+	CHECK(colorSpaceOf(jfif + frame(0xC0, "RGB")) == JpegColorSpace::YCbCr);
+	CHECK(colorSpaceOf(jfif + adobe(0) + frame(0xC0, "\x01\x02\x03")) == JpegColorSpace::YCbCr);
+	CHECK(colorSpaceOf(adobe(0) + frame(0xC0, "\x01\x02\x03")) == JpegColorSpace::Rgb);
+	CHECK(colorSpaceOf(adobe(1) + frame(0xC0, "RGB")) == JpegColorSpace::YCbCr);
+	CHECK(colorSpaceOf(frame(0xC0, "\x01\x02\x03\x04")) == JpegColorSpace::Cmyk);
+	CHECK(colorSpaceOf(adobe(0) + frame(0xC0, "\x01\x02\x03\x04")) == JpegColorSpace::Cmyk);
+	CHECK(colorSpaceOf(adobe(2) + frame(0xC0, "\x01\x02\x03\x04")) == JpegColorSpace::Ycck);
+	CHECK(colorSpaceOf(frame(0xC0, "\x01\x02")) == JpegColorSpace::Other);
 }
 
 TEST_CASE("Hierarchical JPEG: the size from DHP; the coding process of the first frame; Huffman tables not probed", "[jpeg]")

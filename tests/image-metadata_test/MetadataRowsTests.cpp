@@ -89,7 +89,19 @@ TEST_CASE("bitDepthText: per channel with the sample format where stated; palett
 	CHECK(bitDepthText({ .bits = 15, .unit = BitDepth::Unit::RawYCbCr }) == "15 bits (YCbCr)");
 }
 
-TEST_CASE("jpegParametersGroup: the coding process; the entropy coding with its Huffman tables; subsampling; components; restart markers", "[metadatarows]")
+TEST_CASE("channelsText: the count and the model; alpha or transparency without an alpha channel", "[metadatarows]")
+{
+	using Model = Channels::Model;
+	CHECK(channelsText({ .count = 3, .model = Model::YCbCr }) == "3 (YCbCr)");
+	CHECK(channelsText({ .count = 4, .model = Model::Rgb, .alpha = true }) == "4 (RGB + alpha)");
+	CHECK(channelsText({ .count = 2, .model = Model::Gray, .alpha = true }) == "2 (gray + alpha)");
+	CHECK(channelsText({ .count = 1, .model = Model::Palette, .transparency = true }) == "1 (palette + transparency)");
+	CHECK(channelsText({ .count = 4, .model = Model::Cmyk }) == "4 (CMYK)");
+	CHECK(channelsText({ .count = 4, .model = Model::Ycck }) == "4 (YCCK)");
+	CHECK(channelsText({ .count = 3, .model = Model::Lab }) == "3 (Lab)");
+}
+
+TEST_CASE("jpegParametersGroup: the coding process; the entropy coding with its Huffman tables; subsampling; restart markers", "[metadatarows]")
 {
 	JpegTraits traits{ .components = { { 1, 2, 2 }, { 2, 1, 1 }, { 3, 1, 1 } }, .baseline = true, .huffmanTables = JpegHuffmanTables::Optimized };
 	const auto rows = [&traits] { return std::vector<MetadataGroup>{ jpegParametersGroup(traits) }; };
@@ -103,7 +115,6 @@ TEST_CASE("jpegParametersGroup: the coding process; the entropy coding with its 
 	CHECK(value("Coding process") == "Baseline");
 	CHECK(value("Entropy coding") == "Huffman, optimized tables");
 	CHECK(value("Chroma subsampling") == "4:2:0");
-	CHECK(value("Components") == "3");
 	CHECK(value("Restart markers") == "None");
 
 	traits.baseline = false;
@@ -125,7 +136,6 @@ TEST_CASE("jpegParametersGroup: the coding process; the entropy coding with its 
 	CHECK(value("Chroma subsampling") == "Other (2x1, 1x2, 1x1)");
 	traits.components = { { 1, 1, 1 } };
 	CHECK(value("Chroma subsampling") == "None (grayscale)");
-	CHECK(value("Components") == "1");
 }
 
 TEST_CASE("exifCodeText: the code's name; the number for a code without one", "[metadatarows]")

@@ -33,15 +33,31 @@ struct BitDepth
 	bool operator==(const BitDepth&) const = default;
 };
 
-// The EXIF, the ICC profile and the bit depth an image file states
-struct EmbeddedMetadata
+// The channels an image file stores per pixel
+struct Channels
 {
-	ExifTags exif; // a TIFF's without the BitsPerSample and SampleFormat that bitDepth holds
-	QByteArray iccProfile; // empty without one
-	std::optional<BitDepth> bitDepth; // absent where the file does not state it, or where a TIFF's samples differ in depth or format
+	enum class Model : uint8_t { Gray, Rgb, Palette, YCbCr, Cmyk, Ycck, Lab };
+
+	int count = 0; // alpha included; 1 for a palette index
+	Model model = Model::Rgb;
+	bool alpha = false;        // the last channel is alpha
+	bool transparency = false; // transparency without an alpha channel: a PNG's tRNS chunk, a GIF's transparent index
+
+	bool operator==(const Channels&) const = default;
 };
 
-// A JPEG's, a TIFF's, a PNG's or a WebP's, by content; empty for any other file
+// The EXIF, the ICC profile, the bit depth and the channels an image file states
+struct EmbeddedMetadata
+{
+	// A TIFF's without the BitsPerSample and SampleFormat that bitDepth holds, and without the SamplesPerPixel,
+	// PhotometricInterpretation and ExtraSamples that channels holds
+	ExifTags exif;
+	QByteArray iccProfile; // empty without one
+	std::optional<BitDepth> bitDepth; // absent where the file does not state it, or where the samples differ in depth or format
+	std::optional<Channels> channels; // absent where the file does not state them, or states a layout Channels does not name
+};
+
+// A JPEG's, a TIFF's, a PNG's, a WebP's, a GIF's or a BMP's, by content; empty for any other file
 [[nodiscard]] EmbeddedMetadata readEmbeddedMetadata(QByteArrayView file);
 
 } // namespace ImageMetadata

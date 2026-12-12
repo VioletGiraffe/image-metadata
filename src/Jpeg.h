@@ -83,6 +83,14 @@ struct JpegComponent
 // The luma's sampling relative to the chroma's, as horizontal and vertical ratios: 4:2:0 is 2x2
 enum class JpegChromaSubsampling : uint8_t { Gray, Chroma444, Chroma422, Chroma420, Chroma440, Chroma411, Chroma441, Other };
 
+// The color space of a JPEG's components, decided as libjpeg-turbo decides it:
+//   1 component - Gray
+//   3 components - YCbCr after a JFIF APP0 segment; else RGB after an Adobe APP14 segment with transform 0; else, without either
+//     segment, RGB for a lossless frame or components named R, G and B; YCbCr otherwise
+//   4 components - YCCK after an Adobe segment with a transform other than 0; otherwise CMYK
+//   any other count - Other
+enum class JpegColorSpace : uint8_t { Gray, YCbCr, Rgb, Cmyk, Ycck, Other };
+
 // How the Huffman tables a JPEG defines before its first scan were made
 enum class JpegHuffmanTables : uint8_t
 {
@@ -99,6 +107,7 @@ struct JpegTraits
 	QSize storedSize;  // before EXIF's orientation; the height is 0 when a DNL segment after the first scan sets it
 	int precision = 8; // bits per sample
 	std::vector<JpegComponent> components;
+	JpegColorSpace colorSpace = JpegColorSpace::Other;
 	// A DHP segment precedes the frame header: the frame is the first of several, and storedSize is the DHP's.
 	// The coding process flags and the components describe that first frame.
 	bool hierarchical = false;

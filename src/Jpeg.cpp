@@ -17,6 +17,43 @@ bool isFrameHeader(uchar marker) noexcept
 // Precedes a hierarchical JPEG's first frame header, laid out as one, with the whole image's size
 constexpr uchar DhpMarker = 0xDE;
 
+// The segments before the first scan that libjpeg-turbo reads the color space from, with its minimum lengths
+struct ColorSpaceMarkers
+{
+	bool jfif = false;
+	std::optional<uint8_t> adobeTransform;
+
+	void add(uchar marker, QByteArrayView payload) noexcept
+	{
+		if (marker == 0xE0 && payload.size() >= 14 && payload.startsWith(QByteArrayView{ "JFIF\0", 5 })) // APP0
+			jfif = true;
+		else if (marker == 0xEE && payload.size() >= 12 && payload.startsWith("Adobe")) // APP14: "Adobe", the version, two flag words, the transform
+			adobeTransform = static_cast<uchar>(payload[11]);
+	}
+
+	[[nodiscard]] JpegColorSpace colorSpace(const JpegTraits& traits) const noexcept
+	{
+		const std::vector<JpegComponent>& components = traits.components;
+		switch (components.size())
+		{
+		case 1:
+			return JpegColorSpace::Gray;
+		case 3:
+			if (jfif)
+				return JpegColorSpace::YCbCr;
+			if (adobeTransform)
+				return *adobeTransform == 0 ? JpegColorSpace::Rgb : JpegColorSpace::YCbCr;
+			if (traits.lossless || (components[0].id == 'R' && components[1].id == 'G' && components[2].id == 'B'))
+				return JpegColorSpace::Rgb;
+			return JpegColorSpace::YCbCr;
+		case 4:
+			return adobeTransform && *adobeTransform != 0 ? JpegColorSpace::Ycck : JpegColorSpace::Cmyk;
+		default:
+			return JpegColorSpace::Other;
+		}
+	}
+};
+
 // A frame header is the precision, the height, the width, the component count, then per component its id, sampling factors and
 // quantization table. Requires 5 bytes.
 QSize storedFrameSize(QByteArrayView frame) noexcept
@@ -185,10 +222,11 @@ std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg)
 {
 	std::optional<JpegTraits> traits;
 	uchar frameMarker = 0;
-	// DHP, DRI and DHT may precede the frame header
+	// DHP, DRI, DHT and the color space markers may precede the frame header
 	std::optional<QSize> hierarchicalSize;
 	int restartInterval = 0;
 	HuffmanTablesSeen huffmanTables;
+	ColorSpaceMarkers colorSpaceMarkers;
 	const JpegWalk walk = forEachJpegSegment(jpeg, [&](uchar marker, QByteArrayView payload) {
 		if (isFrameHeader(marker) && !traits)
 		{
@@ -206,11 +244,14 @@ std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg)
 			restartInterval = qFromBigEndian<uint16_t>(payload.data());
 		else if (marker == 0xC4) // DHT
 			huffmanTables.add(payload);
+		else
+			colorSpaceMarkers.add(marker, payload);
 		return true;
 	});
 	if (walk.end != JpegWalkEnd::Scan || !traits)
 		return std::nullopt;
 
+	traits->colorSpace = colorSpaceMarkers.colorSpace(*traits);
 	if (hierarchicalSize)
 	{
 		traits->hierarchical = true;

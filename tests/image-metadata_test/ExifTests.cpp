@@ -102,6 +102,16 @@ void removeDirectory(ExifTags& tags, ExifDirectory directory)
 	return bytesOf(numerator, order) + bytesOf(denominator, order);
 }
 
+constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricTag = 0x0106, SamplesPerPixelTag = 0x0115, ExtraSamplesTag = 0x0152, SampleFormatTag = 0x0153;
+
+[[nodiscard]] TestEntry shortsEntry(uint16_t tag, std::initializer_list<uint16_t> values, ByteOrder order)
+{
+	QByteArray bytes;
+	for (const uint16_t value : values)
+		bytes += bytesOf(value, order);
+	return TestEntry{ tag, ShortType, static_cast<uint32_t>(values.size()), bytes };
+}
+
 [[nodiscard]] QByteArray webpChunk(const char* type, const QByteArray& data)
 {
 	QByteArray chunk = type + bytesOf(static_cast<uint32_t>(data.size()), ByteOrder::Little) + data;
@@ -595,38 +605,173 @@ TEST_CASE("readEmbeddedMetadata bit depth: a JPEG's frame precision; a PNG's IHD
 
 TEST_CASE("readEmbeddedMetadata TIFF bit depth: BitsPerSample and SampleFormat taken from the tags; palette; unequal samples", "[exif]")
 {
-	constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricTag = 0x0106, SampleFormatTag = 0x0153;
 	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
 	{
-		const auto shorts = [order](std::initializer_list<uint16_t> values) {
-			QByteArray bytes;
-			for (const uint16_t value : values)
-				bytes += bytesOf(value, order);
-			return TestEntry{ 0, ShortType, static_cast<uint32_t>(values.size()), bytes };
-		};
-		const auto entry = [](uint16_t tag, TestEntry values) {
-			values.tag = tag;
-			return values;
-		};
+		const auto shorts = [order](uint16_t tag, std::initializer_list<uint16_t> values) { return shortsEntry(tag, values, order); };
 		const TestEntry make{ MakeTag, AsciiType, 6, ascii("Canon") };
 
-		const EmbeddedMetadata floats = readEmbeddedMetadata(tiffWithIfds(order, { make, entry(BitsPerSampleTag, shorts({ 16, 16, 16 })), entry(SampleFormatTag, shorts({ 3, 3, 3 })) }));
+		const EmbeddedMetadata floats = readEmbeddedMetadata(tiffWithIfds(order, { make, shorts(BitsPerSampleTag, { 16, 16, 16 }), shorts(SampleFormatTag, { 3, 3, 3 }) }));
 		CHECK(floats.bitDepth == BitDepth{ .bits = 16, .format = SampleFormat::Float });
 		REQUIRE(floats.exif.entries.size() == 1);
 		CHECK(floats.exif.entries.front().tag == MakeTag);
 
-		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { entry(BitsPerSampleTag, shorts({ 8, 8 })) })).bitDepth
+		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { shorts(BitsPerSampleTag, { 8, 8 }) })).bitDepth
 			== BitDepth{ .bits = 8, .format = SampleFormat::UnsignedInteger });
 		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { make })).bitDepth == BitDepth{ .bits = 1, .format = SampleFormat::UnsignedInteger });
-		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { entry(BitsPerSampleTag, shorts({ 4 })), entry(PhotometricTag, shorts({ 3 })) })).bitDepth
+		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { shorts(BitsPerSampleTag, { 4 }), shorts(PhotometricTag, { 3 }) })).bitDepth
 			== BitDepth{ .bits = 4, .unit = BitDepth::Unit::PaletteIndex });
-		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { entry(BitsPerSampleTag, shorts({ 8 })), entry(SampleFormatTag, shorts({ 4 })) })).bitDepth
+		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { shorts(BitsPerSampleTag, { 8 }), shorts(SampleFormatTag, { 4 }) })).bitDepth
 			== BitDepth{ .bits = 8 });
 
-		const EmbeddedMetadata unequal = readEmbeddedMetadata(tiffWithIfds(order, { entry(BitsPerSampleTag, shorts({ 5, 6, 5 })), entry(SampleFormatTag, shorts({ 1, 1, 1 })) }));
+		const EmbeddedMetadata unequal = readEmbeddedMetadata(tiffWithIfds(order, { shorts(BitsPerSampleTag, { 5, 6, 5 }), shorts(SampleFormatTag, { 1, 1, 1 }) }));
 		CHECK_FALSE(unequal.bitDepth);
 		CHECK(unequal.exif.entries.size() == 2);
 	}
+}
+
+TEST_CASE("readEmbeddedMetadata channels: a JPEG's color space; a PNG's color type and tRNS; a TIFF's photometric interpretation", "[exif]")
+{
+	using Model = Channels::Model;
+	// SOF0: 8 bits, 16x16, one component sampled 1x1
+	CHECK(readEmbeddedMetadata(jpegFile(segment(0xC0, QByteArray{ "\x08\x00\x10\x00\x10\x01\x01\x11\x00", 9 }))).channels
+		== Channels{ .count = 1, .model = Model::Gray });
+
+	const auto png = [](char colorType, bool transparencyChunk) {
+		QByteArray file = QByteArray{ "\x89PNG\r\n\x1A\n", 8 } + pngChunk("IHDR", QByteArray(8, '\0') + char{ 8 } + colorType + QByteArray(3, '\0'));
+		if (transparencyChunk)
+			file += pngChunk("tRNS", QByteArray(2, '\0'));
+		return file + pngChunk("IEND", {});
+	};
+	CHECK(readEmbeddedMetadata(png(2, false)).channels == Channels{ .count = 3, .model = Model::Rgb });
+	CHECK(readEmbeddedMetadata(png(6, false)).channels == Channels{ .count = 4, .model = Model::Rgb, .alpha = true });
+	CHECK(readEmbeddedMetadata(png(4, false)).channels == Channels{ .count = 2, .model = Model::Gray, .alpha = true });
+	CHECK(readEmbeddedMetadata(png(3, true)).channels == Channels{ .count = 1, .model = Model::Palette, .transparency = true });
+	CHECK(readEmbeddedMetadata(png(0, true)).channels == Channels{ .count = 1, .model = Model::Gray, .transparency = true });
+	CHECK_FALSE(readEmbeddedMetadata(png(5, false)).channels);
+
+	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
+	{
+		const auto shorts = [order](uint16_t tag, std::initializer_list<uint16_t> values) { return shortsEntry(tag, values, order); };
+		const auto channelsOf = [order](std::vector<TestEntry> ifd0) { return readEmbeddedMetadata(tiffWithIfds(order, std::move(ifd0))).channels; };
+		const TestEntry make{ MakeTag, AsciiType, 6, ascii("Canon") };
+
+		const EmbeddedMetadata rgba = readEmbeddedMetadata(tiffWithIfds(order, { make, shorts(SamplesPerPixelTag, { 4 }), shorts(PhotometricTag, { 2 }),
+			shorts(ExtraSamplesTag, { 2 }) }));
+		CHECK(rgba.channels == Channels{ .count = 4, .model = Model::Rgb, .alpha = true });
+		REQUIRE(rgba.exif.entries.size() == 1);
+		CHECK(rgba.exif.entries.front().tag == MakeTag);
+
+		CHECK(channelsOf({ shorts(SamplesPerPixelTag, { 4 }), shorts(PhotometricTag, { 5 }) }) == Channels{ .count = 4, .model = Model::Cmyk });
+		CHECK(channelsOf({ shorts(SamplesPerPixelTag, { 3 }), shorts(PhotometricTag, { 6 }) }) == Channels{ .count = 3, .model = Model::YCbCr });
+		CHECK(channelsOf({ shorts(PhotometricTag, { 3 }) }) == Channels{ .count = 1, .model = Model::Palette });
+		CHECK(channelsOf({ shorts(PhotometricTag, { 1 }) }) == Channels{ .count = 1, .model = Model::Gray });
+		CHECK(channelsOf({ shorts(SamplesPerPixelTag, { 2 }), shorts(PhotometricTag, { 1 }), shorts(ExtraSamplesTag, { 0 }) })
+			== Channels{ .count = 2, .model = Model::Gray });
+
+		const EmbeddedMetadata mismatched = readEmbeddedMetadata(tiffWithIfds(order, { shorts(SamplesPerPixelTag, { 4 }), shorts(PhotometricTag, { 2 }) }));
+		CHECK_FALSE(mismatched.channels);
+		CHECK(mismatched.exif.entries.size() == 2);
+		CHECK_FALSE(channelsOf({ make }));
+	}
+}
+
+TEST_CASE("readEmbeddedMetadata WebP channels: lossy YCbCr; lossless RGB; alpha from ALPH or VP8L or VP8X; an animation's first frame", "[exif]")
+{
+	using Model = Channels::Model;
+	// VP8L: the signature, then the width and the height less one in 14 bits each, then the alpha flag
+	const auto lossless = [](bool alpha) { return webpChunk("VP8L", QByteArray{ "\x2F", 1 } + bytesOf<uint32_t>(alpha ? 1u << 28 : 0u, ByteOrder::Little)); };
+	const auto channelsOf = [](const QByteArray& chunks) { return readEmbeddedMetadata(webp(chunks)).channels; };
+
+	CHECK(channelsOf(webpChunk("VP8 ", "data")) == Channels{ .count = 3, .model = Model::YCbCr });
+	CHECK(channelsOf(webpChunk("VP8X", QByteArray(10, '\0')) + webpChunk("ALPH", "a") + webpChunk("VP8 ", "data"))
+		== Channels{ .count = 4, .model = Model::YCbCr, .alpha = true });
+	CHECK(channelsOf(lossless(false)) == Channels{ .count = 3, .model = Model::Rgb });
+	CHECK(channelsOf(lossless(true)) == Channels{ .count = 4, .model = Model::Rgb, .alpha = true });
+	CHECK(channelsOf(webpChunk("VP8X", QByteArray{ "\x10", 1 } + QByteArray(9, '\0')) + lossless(false))
+		== Channels{ .count = 4, .model = Model::Rgb, .alpha = true });
+
+	// ANMF: the frame's position, size, duration and flags in 16 bytes, then its image chunks
+	const QByteArray frame = webpChunk("ANMF", QByteArray(16, '\0') + webpChunk("VP8 ", "data"));
+	CHECK(channelsOf(webpChunk("VP8X", QByteArray(10, '\0')) + webpChunk("ANIM", QByteArray(6, '\0')) + frame) == Channels{ .count = 3, .model = Model::YCbCr });
+	CHECK_FALSE(channelsOf(webpChunk("VP8X", QByteArray(10, '\0'))));
+}
+
+TEST_CASE("readEmbeddedMetadata GIF: the palette's bits from the global or the first local table; transparency from a Graphic Control Extension", "[exif]")
+{
+	using Model = Channels::Model;
+	// The color table flag in bit 7, 2^(n + 1) entries for n in bits 0 to 2
+	const auto table = [](uchar flags) { return (flags & 0x80) != 0 ? QByteArray(3 << ((flags & 7) + 1), '\0') : QByteArray{}; };
+	// The logical screen descriptor: the size, the packed flags, the background index, the aspect ratio; then the global table
+	const auto gif = [&](uchar flags, const QByteArray& blocks) {
+		return QByteArray{ "GIF89a\x01\x00\x01\x00", 10 } + static_cast<char>(flags) + QByteArray(2, '\0') + table(flags) + blocks + ';';
+	};
+	// An image descriptor: the position and the size, the packed flags, then its local table; the image data is left out
+	const auto image = [&](uchar flags) { return QByteArray{ "," } + QByteArray(8, '\0') + static_cast<char>(flags) + table(flags); };
+	// A Graphic Control Extension: one sub-block of the packed flags, the delay and the transparent index
+	const auto control = [](bool transparent) { return QByteArray{ "\x21\xF9\x04", 3 } + static_cast<char>(transparent ? 1 : 0) + QByteArray(4, '\0'); };
+	const QByteArray comment = QByteArray{ "\x21\xFE\x03" "abc" "\x02" "de", 9 } + '\0';
+
+	const EmbeddedMetadata global = readEmbeddedMetadata(gif(0xF7, image(0)));
+	CHECK(global.bitDepth == BitDepth{ .bits = 8, .unit = BitDepth::Unit::PaletteIndex });
+	CHECK(global.channels == Channels{ .count = 1, .model = Model::Palette });
+	CHECK(readEmbeddedMetadata(gif(0x81, image(0))).bitDepth == BitDepth{ .bits = 2, .unit = BitDepth::Unit::PaletteIndex });
+	CHECK(readEmbeddedMetadata(gif(0, image(0x82))).bitDepth == BitDepth{ .bits = 3, .unit = BitDepth::Unit::PaletteIndex });
+	CHECK(readEmbeddedMetadata(gif(0x87, comment + control(true) + image(0))).channels
+		== Channels{ .count = 1, .model = Model::Palette, .transparency = true });
+	CHECK(readEmbeddedMetadata(gif(0x87, control(false) + image(0))).channels == Channels{ .count = 1, .model = Model::Palette });
+
+	const EmbeddedMetadata tableless = readEmbeddedMetadata(gif(0, image(0)));
+	CHECK_FALSE(tableless.bitDepth);
+	CHECK_FALSE(tableless.channels);
+}
+
+TEST_CASE("readEmbeddedMetadata BMP: palette bit counts; 16 24 and 32-bit RGB; alpha from a version 4 header's mask; bit fields", "[exif]")
+{
+	using Model = Channels::Model;
+	// The file header, then the DIB header: its size, the width, the height, the planes, the bit count, the compression.
+	// The masks are in the header from version 4 (108 bytes), else after it.
+	const auto bmp = [](uint32_t headerSize, uint16_t bitCount, uint32_t compression, std::initializer_list<uint32_t> masks = {}) {
+		QByteArray header = bytesOf(headerSize, ByteOrder::Little) + bytesOf<int32_t>(1, ByteOrder::Little) + bytesOf<int32_t>(1, ByteOrder::Little)
+			+ bytesOf<uint16_t>(1, ByteOrder::Little) + bytesOf(bitCount, ByteOrder::Little) + bytesOf(compression, ByteOrder::Little);
+		header = header.leftJustified(headerSize, '\0');
+		QByteArray maskBytes;
+		for (const uint32_t mask : masks)
+			maskBytes += bytesOf(mask, ByteOrder::Little);
+		if (headerSize >= 108)
+			header.replace(40, maskBytes.size(), maskBytes);
+		else
+			header += maskBytes;
+		return QByteArray{ "BM" } + QByteArray(12, '\0') + header;
+	};
+	const auto read = [](const QByteArray& file) { return readEmbeddedMetadata(file); };
+
+	CHECK(read(bmp(40, 8, 0)).bitDepth == BitDepth{ .bits = 8, .unit = BitDepth::Unit::PaletteIndex });
+	CHECK(read(bmp(40, 8, 0)).channels == Channels{ .count = 1, .model = Model::Palette });
+	CHECK(read(bmp(40, 4, 2)).bitDepth == BitDepth{ .bits = 4, .unit = BitDepth::Unit::PaletteIndex }); // RLE4
+	// The core header: 16-bit width and height, the planes, then the bit count
+	const QByteArray core = QByteArray{ "BM" } + QByteArray(12, '\0') + bytesOf<uint32_t>(12, ByteOrder::Little) + QByteArray(6, '\0')
+		+ bytesOf<uint16_t>(1, ByteOrder::Little);
+	CHECK(read(core).bitDepth == BitDepth{ .bits = 1, .unit = BitDepth::Unit::PaletteIndex });
+
+	const EmbeddedMetadata rgb24 = read(bmp(40, 24, 0));
+	CHECK(rgb24.bitDepth == BitDepth{ .bits = 8 });
+	CHECK(rgb24.channels == Channels{ .count = 3, .model = Model::Rgb });
+	CHECK(read(bmp(40, 16, 0)).bitDepth == BitDepth{ .bits = 5 });
+	CHECK(read(bmp(40, 32, 0)).channels == Channels{ .count = 3, .model = Model::Rgb });
+	CHECK(read(bmp(108, 32, 0, { 0xFF0000, 0xFF00, 0xFF, 0xFF000000 })).channels == Channels{ .count = 4, .model = Model::Rgb, .alpha = true });
+
+	const EmbeddedMetadata rgb565 = read(bmp(40, 16, 3, { 0xF800, 0x07E0, 0x001F }));
+	CHECK(rgb565.channels == Channels{ .count = 3, .model = Model::Rgb });
+	CHECK_FALSE(rgb565.bitDepth);
+	const EmbeddedMetadata argb = read(bmp(124, 32, 3, { 0xFF0000, 0xFF00, 0xFF, 0xFF000000 }));
+	CHECK(argb.channels == Channels{ .count = 4, .model = Model::Rgb, .alpha = true });
+	CHECK(argb.bitDepth == BitDepth{ .bits = 8 });
+
+	// OS/2 version 2: the masks follow its 64-byte header
+	CHECK(read(bmp(64, 24, 0)).channels == Channels{ .count = 3, .model = Model::Rgb });
+	CHECK(read(bmp(64, 32, 3, { 0xFF0000, 0xFF00, 0xFF })).bitDepth == BitDepth{ .bits = 8 });
+	CHECK_FALSE(read(bmp(56, 24, 0)).channels); // a header size Qt does not read
+	CHECK_FALSE(read(bmp(40, 4, 1)).channels);  // RLE8 at 4 bits: Qt does not decode it
 }
 
 TEST_CASE("readEmbeddedMetadata: nothing from other files", "[exif]")
