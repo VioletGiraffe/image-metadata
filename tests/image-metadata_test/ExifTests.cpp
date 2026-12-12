@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -571,6 +572,60 @@ TEST_CASE("readEmbeddedMetadata WebP: EXIF with or without APP1's header and ICC
 		const EmbeddedMetadata metadata = readEmbeddedMetadata(webp(webpChunk("VP8X", "odd") + webpChunk("ICCP", "profile") + webpChunk("EXIF", exifChunk)));
 		CHECK(metadata.exif == exifTagsFromTiff(tiff));
 		CHECK(metadata.iccProfile == "profile");
+	}
+}
+
+TEST_CASE("readEmbeddedMetadata bit depth: a JPEG's frame precision; a PNG's IHDR; WebP 8 bits", "[exif]")
+{
+	// SOF1: 12 bits, 16x16, one component sampled 1x1
+	const QByteArray frame = segment(0xC1, QByteArray{ "\x0C\x00\x10\x00\x10\x01\x01\x11\x00", 9 });
+	CHECK(readEmbeddedMetadata(jpegFile(frame)).bitDepth == BitDepth{ .bits = 12 });
+	CHECK_FALSE(readEmbeddedMetadata(jpegFile({})).bitDepth);
+
+	// IHDR: the width and the height, then the bit depth and the color type
+	const auto png = [](char bits, char colorType) {
+		return QByteArray{ "\x89PNG\r\n\x1A\n", 8 } + pngChunk("IHDR", QByteArray(8, '\0') + bits + colorType + QByteArray(3, '\0')) + pngChunk("IEND", {});
+	};
+	CHECK(readEmbeddedMetadata(png(16, 2)).bitDepth == BitDepth{ .bits = 16 });
+	CHECK(readEmbeddedMetadata(png(4, 3)).bitDepth == BitDepth{ .bits = 4, .unit = BitDepth::Unit::PaletteIndex });
+	CHECK_FALSE(readEmbeddedMetadata(png(0, 2)).bitDepth);
+
+	CHECK(readEmbeddedMetadata(webp(webpChunk("VP8L", "data"))).bitDepth == BitDepth{ .bits = 8 });
+}
+
+TEST_CASE("readEmbeddedMetadata TIFF bit depth: BitsPerSample and SampleFormat taken from the tags; palette; unequal samples", "[exif]")
+{
+	constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricTag = 0x0106, SampleFormatTag = 0x0153;
+	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
+	{
+		const auto shorts = [order](std::initializer_list<uint16_t> values) {
+			QByteArray bytes;
+			for (const uint16_t value : values)
+				bytes += bytesOf(value, order);
+			return TestEntry{ 0, ShortType, static_cast<uint32_t>(values.size()), bytes };
+		};
+		const auto entry = [](uint16_t tag, TestEntry values) {
+			values.tag = tag;
+			return values;
+		};
+		const TestEntry make{ MakeTag, AsciiType, 6, ascii("Canon") };
+
+		const EmbeddedMetadata floats = readEmbeddedMetadata(tiffWithIfds(order, { make, entry(BitsPerSampleTag, shorts({ 16, 16, 16 })), entry(SampleFormatTag, shorts({ 3, 3, 3 })) }));
+		CHECK(floats.bitDepth == BitDepth{ .bits = 16, .format = SampleFormat::Float });
+		REQUIRE(floats.exif.entries.size() == 1);
+		CHECK(floats.exif.entries.front().tag == MakeTag);
+
+		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { entry(BitsPerSampleTag, shorts({ 8, 8 })) })).bitDepth
+			== BitDepth{ .bits = 8, .format = SampleFormat::UnsignedInteger });
+		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { make })).bitDepth == BitDepth{ .bits = 1, .format = SampleFormat::UnsignedInteger });
+		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { entry(BitsPerSampleTag, shorts({ 4 })), entry(PhotometricTag, shorts({ 3 })) })).bitDepth
+			== BitDepth{ .bits = 4, .unit = BitDepth::Unit::PaletteIndex });
+		CHECK(readEmbeddedMetadata(tiffWithIfds(order, { entry(BitsPerSampleTag, shorts({ 8 })), entry(SampleFormatTag, shorts({ 4 })) })).bitDepth
+			== BitDepth{ .bits = 8 });
+
+		const EmbeddedMetadata unequal = readEmbeddedMetadata(tiffWithIfds(order, { entry(BitsPerSampleTag, shorts({ 5, 6, 5 })), entry(SampleFormatTag, shorts({ 1, 1, 1 })) }));
+		CHECK_FALSE(unequal.bitDepth);
+		CHECK(unequal.exif.entries.size() == 2);
 	}
 }
 

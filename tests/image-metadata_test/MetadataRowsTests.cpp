@@ -76,6 +76,55 @@ TEST_CASE("exifValueText: lists cut after their first values; bytes as hex while
 	CHECK(exifValueText(ExifValue{ QByteArray(17, 'x') }) == "17 bytes");
 }
 
+TEST_CASE("bitDepthText: per channel with the sample format where stated; palette; a raw's sensor or YCbCr depth", "[metadatarows]")
+{
+	CHECK(bitDepthText({ .bits = 8 }) == "8 bits per channel");
+	CHECK(bitDepthText({ .bits = 16, .format = SampleFormat::UnsignedInteger }) == "16-bit integer per channel");
+	CHECK(bitDepthText({ .bits = 16, .format = SampleFormat::SignedInteger }) == "16-bit signed integer per channel");
+	CHECK(bitDepthText({ .bits = 32, .format = SampleFormat::Float }) == "32-bit float per channel");
+	CHECK(bitDepthText({ .bits = 4, .unit = BitDepth::Unit::PaletteIndex }) == "4-bit palette");
+	CHECK(bitDepthText({ .bits = 14, .unit = BitDepth::Unit::RawSample }) == "14 bits (sensor)");
+	CHECK(bitDepthText({ .bits = 12, .unit = BitDepth::Unit::RawSample, .format = SampleFormat::UnsignedInteger }) == "12-bit integer (sensor)");
+	CHECK(bitDepthText({ .bits = 16, .unit = BitDepth::Unit::RawSample, .format = SampleFormat::Float }) == "16-bit float (sensor)");
+	CHECK(bitDepthText({ .bits = 15, .unit = BitDepth::Unit::RawYCbCr }) == "15 bits (YCbCr)");
+}
+
+TEST_CASE("jpegParametersGroup: the coding process; the entropy coding with its Huffman tables; subsampling; components; restart markers", "[metadatarows]")
+{
+	JpegTraits traits{ .components = { { 1, 2, 2 }, { 2, 1, 1 }, { 3, 1, 1 } }, .baseline = true, .huffmanTables = JpegHuffmanTables::Optimized };
+	const auto rows = [&traits] { return std::vector<MetadataGroup>{ jpegParametersGroup(traits) }; };
+	const auto value = [&rows](const char* key) {
+		const std::vector<MetadataGroup> groups = rows();
+		const MetadataRow* const row = findRow(groups, "JPEG parameters", key);
+		REQUIRE(row);
+		return row->value;
+	};
+
+	CHECK(value("Coding process") == "Baseline");
+	CHECK(value("Entropy coding") == "Huffman, optimized tables");
+	CHECK(value("Chroma subsampling") == "4:2:0");
+	CHECK(value("Components") == "3");
+	CHECK(value("Restart markers") == "None");
+
+	traits.baseline = false;
+	CHECK(value("Coding process") == "Extended sequential");
+	traits.huffmanTables = JpegHuffmanTables::None;
+	CHECK(value("Entropy coding") == "Huffman, standard tables (not stored)");
+	traits.huffmanTables = JpegHuffmanTables::NotProbed;
+	CHECK(value("Entropy coding") == "Huffman");
+	traits.progressive = traits.arithmetic = true;
+	CHECK(value("Coding process") == "Progressive");
+	CHECK(value("Entropy coding") == "Arithmetic");
+	traits.restartInterval = 4;
+	CHECK(value("Restart markers") == "Every 4 MCUs");
+
+	traits.components = { { 1, 2, 1 }, { 2, 1, 2 }, { 3, 1, 1 } };
+	CHECK(value("Chroma subsampling") == "Other (2x1, 1x2, 1x1)");
+	traits.components = { { 1, 1, 1 } };
+	CHECK(value("Chroma subsampling") == "None (grayscale)");
+	CHECK(value("Components") == "1");
+}
+
 TEST_CASE("exifCodeText: the code's name; the number for a code without one", "[metadatarows]")
 {
 	CHECK(exifCodeText(5, meteringModeName) == "Pattern");

@@ -177,6 +177,66 @@ std::vector<MetadataRow> exifRows(const ExifTags& tags, ExifDirectory directory)
 	return rows;
 }
 
+QString codingProcessText(const JpegTraits& traits)
+{
+	if (traits.baseline)
+		return QObject::tr("Baseline");
+	if (traits.progressive)
+		return QObject::tr("Progressive");
+	if (traits.lossless)
+		return QObject::tr("Lossless");
+	return QObject::tr("Extended sequential");
+}
+
+QString entropyCodingText(const JpegTraits& traits)
+{
+	if (traits.arithmetic)
+		return QObject::tr("Arithmetic");
+
+	switch (traits.huffmanTables)
+	{
+	case JpegHuffmanTables::None:
+		return QObject::tr("Huffman, standard tables (not stored)");
+	case JpegHuffmanTables::Standard:
+		return QObject::tr("Huffman, standard tables");
+	case JpegHuffmanTables::Optimized:
+		return QObject::tr("Huffman, optimized tables");
+	case JpegHuffmanTables::Custom:
+		return QObject::tr("Huffman, custom tables");
+	case JpegHuffmanTables::NotProbed:
+		break;
+	}
+	return QObject::tr("Huffman");
+}
+
+QString chromaSubsamplingText(const JpegTraits& traits)
+{
+	switch (traits.chromaSubsampling())
+	{
+	case JpegChromaSubsampling::Gray:
+		return QObject::tr("None (grayscale)");
+	case JpegChromaSubsampling::Chroma444:
+		return QStringLiteral("4:4:4");
+	case JpegChromaSubsampling::Chroma422:
+		return QStringLiteral("4:2:2");
+	case JpegChromaSubsampling::Chroma420:
+		return QStringLiteral("4:2:0");
+	case JpegChromaSubsampling::Chroma440:
+		return QStringLiteral("4:4:0");
+	case JpegChromaSubsampling::Chroma411:
+		return QStringLiteral("4:1:1");
+	case JpegChromaSubsampling::Chroma441:
+		return QStringLiteral("4:4:1");
+	case JpegChromaSubsampling::Other:
+		break;
+	}
+
+	QStringList factors;
+	for (const JpegComponent& component : traits.components)
+		factors.push_back(QStringLiteral("%1x%2").arg(int{ component.horizontalSampling }).arg(int{ component.verticalSampling }));
+	return QObject::tr("Other (%1)").arg(factors.join(QStringLiteral(", ")));
+}
+
 void addNonEmptyGroup(std::vector<MetadataGroup>& groups, QString title, std::vector<MetadataRow> rows)
 {
 	if (!rows.empty())
@@ -214,6 +274,42 @@ std::vector<MetadataGroup> exifGroups(const ExifTags& tags)
 	for (const Directory& directory : directories)
 		addNonEmptyGroup(groups, QString::fromLatin1(directory.name), exifRows(tags, directory.directory));
 	return groups;
+}
+
+MetadataGroup jpegParametersGroup(const JpegTraits& traits)
+{
+	const int restartInterval = traits.restartInterval;
+	return { QObject::tr("JPEG parameters"), {
+		{ QObject::tr("Coding process"), codingProcessText(traits) },
+		{ QObject::tr("Entropy coding"), entropyCodingText(traits) },
+		{ QObject::tr("Chroma subsampling"), chromaSubsamplingText(traits) },
+		{ QObject::tr("Components"), QString::number(traits.components.size()) },
+		{ QObject::tr("Restart markers"), restartInterval > 0 ? QObject::tr("Every %n MCUs", nullptr, restartInterval) : QObject::tr("None") },
+	} };
+}
+
+QString bitDepthText(const BitDepth& depth)
+{
+	const int bits = depth.bits;
+	if (depth.unit == BitDepth::Unit::PaletteIndex)
+		return QObject::tr("%1-bit palette").arg(bits);
+	if (depth.unit == BitDepth::Unit::RawYCbCr)
+		return QObject::tr("%n bits (YCbCr)", nullptr, bits);
+
+	const bool raw = depth.unit == BitDepth::Unit::RawSample;
+	if (!depth.format)
+		return raw ? QObject::tr("%n bits (sensor)", nullptr, bits) : QObject::tr("%n bits per channel", nullptr, bits);
+
+	switch (*depth.format)
+	{
+	case SampleFormat::UnsignedInteger:
+		return (raw ? QObject::tr("%1-bit integer (sensor)") : QObject::tr("%1-bit integer per channel")).arg(bits);
+	case SampleFormat::SignedInteger:
+		return (raw ? QObject::tr("%1-bit signed integer (sensor)") : QObject::tr("%1-bit signed integer per channel")).arg(bits);
+	case SampleFormat::Float:
+		break;
+	}
+	return (raw ? QObject::tr("%1-bit float (sensor)") : QObject::tr("%1-bit float per channel")).arg(bits);
 }
 
 QString exifCodeText(uint16_t code, std::string_view (*name)(uint16_t) noexcept)

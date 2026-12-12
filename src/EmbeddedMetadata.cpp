@@ -1,4 +1,5 @@
 #include "EmbeddedMetadata.h"
+#include "ExifValues.h"
 #include "Jpeg.h"
 
 DISABLE_COMPILER_WARNINGS
@@ -7,9 +8,12 @@ RESTORE_COMPILER_WARNINGS
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <ranges>
+#include <variant>
+#include <vector>
 
 namespace ImageMetadata {
 
@@ -17,7 +21,7 @@ namespace {
 
 constexpr QByteArrayView ExifHeader{ "Exif\0\0", 6 };
 constexpr QByteArrayView PngSignature{ "\x89PNG\r\n\x1A\n", 8 };
-constexpr uint16_t InterColorProfileTag = 0x8773;
+constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricInterpretationTag = 0x0106, SampleFormatTag = 0x0153, InterColorProfileTag = 0x8773;
 
 // A PNG's eXIf or a WebP's EXIF chunk: a TIFF structure, after APP1's header when the writer added one
 ExifTags exifTagsFromChunk(QByteArrayView chunk)
@@ -49,7 +53,44 @@ EmbeddedMetadata readJpeg(QByteArrayView jpeg)
 		for (const QByteArrayView part : iccParts | std::views::values)
 			metadata.iccProfile.append(part);
 	}
+
+	if (const std::optional<JpegTraits> traits = readJpegTraits(jpeg); traits && traits->precision > 0)
+		metadata.bitDepth = BitDepth{ .bits = traits->precision };
 	return metadata;
+}
+
+// IFD0's integers for tag: { fallback } without the entry, empty when the entry holds no integers
+std::vector<int64_t> ifd0Integers(const ExifTags& tags, uint16_t tag, int64_t fallback)
+{
+	const auto entry = std::ranges::find_if(tags.entries, [tag](const ExifEntry& candidate) {
+		return candidate.directory == ExifDirectory::Ifd0 && candidate.tag == tag;
+	});
+	if (entry == tags.entries.end())
+		return { fallback };
+
+	ExifValue value = exifEntryValue(*entry, tags.littleEndian);
+	std::vector<int64_t>* const integers = std::get_if<std::vector<int64_t>>(&value);
+	return integers ? std::move(*integers) : std::vector<int64_t>{};
+}
+
+// Absent where BitsPerSample or SampleFormat lists unequal values
+std::optional<BitDepth> tiffBitDepth(const ExifTags& tags)
+{
+	const auto equalValues = [](const std::vector<int64_t>& values) {
+		return !values.empty() && std::ranges::adjacent_find(values, std::ranges::not_equal_to{}) == values.end();
+	};
+	// The fallbacks are TIFF's defaults
+	const std::vector<int64_t> bits = ifd0Integers(tags, BitsPerSampleTag, 1), formats = ifd0Integers(tags, SampleFormatTag, 1);
+	if (!equalValues(bits) || !equalValues(formats) || bits.front() < 1 || bits.front() > 64)
+		return std::nullopt;
+
+	const int bitCount = static_cast<int>(bits.front());
+	if (const std::vector<int64_t> photometric = ifd0Integers(tags, PhotometricInterpretationTag, 0); !photometric.empty() && photometric.front() == 3) // palette
+		return BitDepth{ .bits = bitCount, .unit = BitDepth::Unit::PaletteIndex };
+
+	const int64_t format = formats.front();
+	const bool formatKnown = format >= 1 && format <= 3; // 4 is "undefined"
+	return BitDepth{ .bits = bitCount, .format = formatKnown ? std::optional{ static_cast<SampleFormat>(format) } : std::nullopt };
 }
 
 EmbeddedMetadata readTiff(QByteArrayView tiff)
@@ -60,6 +101,14 @@ EmbeddedMetadata readTiff(QByteArrayView tiff)
 	});
 	if (profile != metadata.exif.entries.end())
 		metadata.iccProfile = profile->value;
+
+	metadata.bitDepth = tiffBitDepth(metadata.exif);
+	if (metadata.bitDepth)
+	{
+		std::erase_if(metadata.exif.entries, [](const ExifEntry& entry) {
+			return entry.directory == ExifDirectory::Ifd0 && (entry.tag == BitsPerSampleTag || entry.tag == SampleFormatTag);
+		});
+	}
 	return metadata;
 }
 
@@ -87,7 +136,13 @@ EmbeddedMetadata readPng(QByteArrayView png)
 			break;
 
 		const QByteArrayView type = png.sliced(pos + 4, 4), data = png.sliced(pos + 8, length);
-		if (type == "eXIf")
+		if (type == "IHDR" && length >= 13 && data[8] != 0) // the width, the height, the bit depth, then the color type
+		{
+			constexpr uchar PaletteColorType = 3;
+			const bool palette = static_cast<uchar>(data[9]) == PaletteColorType;
+			metadata.bitDepth = BitDepth{ .bits = static_cast<uchar>(data[8]), .unit = palette ? BitDepth::Unit::PaletteIndex : BitDepth::Unit::Channel };
+		}
+		else if (type == "eXIf")
 			metadata.exif = exifTagsFromChunk(data);
 		else if (type == "iCCP")
 			metadata.iccProfile = iccProfileFromIccp(data);
@@ -102,7 +157,7 @@ EmbeddedMetadata readPng(QByteArrayView png)
 EmbeddedMetadata readWebP(QByteArrayView webp)
 {
 	// After the RIFF header, each chunk is its type, its data's little-endian size, then the data, padded to an even size
-	EmbeddedMetadata metadata;
+	EmbeddedMetadata metadata{ .bitDepth = BitDepth{ .bits = 8 } }; // both of WebP's codecs, lossy and lossless, are 8-bit only
 	for (qsizetype pos = 12; pos + 8 <= webp.size();)
 	{
 		const qsizetype size = qFromLittleEndian<uint32_t>(webp.data() + pos + 4);

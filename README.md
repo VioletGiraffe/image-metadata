@@ -6,11 +6,11 @@ Image file parsing with no image library: Qt Core and Gui, and the `cpputils` an
 |---|---|
 | `Jpeg.h` | a JPEG's segments walked, resumable where the data runs out; its traits: size, precision, components and chroma subsampling, baseline, progressive, lossless or arithmetic coding, restart interval, standard or optimized Huffman tables; its upright size, also from data that arrives in pieces |
 | `Exif.h` | EXIF read from a JPEG's APP1 or a TIFF structure, and written back as APP1; orientation and the Adobe RGB declaration; `ExifTagsAssembler` for entries another format's parser reports |
-| `EmbeddedMetadata.h` | the EXIF and the ICC profile a JPEG, TIFF, PNG or WebP embeds |
+| `EmbeddedMetadata.h` | the EXIF, the ICC profile and the bit depth a JPEG, TIFF, PNG or WebP states |
 | `ExifValues.h` | an entry's values decoded by type, text included |
 | `ExifTagNames.h` | the specification name of a tag |
 | `CaptureMetadata.h` | the common capture fields decoded, and English names for EXIF codes |
-| `MetadataRows.h` | the capture fields and the EXIF tags as display text, in titled groups of rows; the value formats |
+| `MetadataRows.h` | the capture fields, the EXIF tags and the JPEG traits as display text, in titled groups of rows; the value formats, bit depth included |
 
 Build: `image-metadata.pro`, a static library.
 
