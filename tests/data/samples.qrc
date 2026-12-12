@@ -1,0 +1,15 @@
+<RCC>
+	<qresource prefix="/image-metadata">
+		<file>arithmetic-420.jpg</file>
+		<file>baseline-411.jpg</file>
+		<file>baseline-420.jpg</file>
+		<file>baseline-422.jpg</file>
+		<file>baseline-440.jpg</file>
+		<file>baseline-444.jpg</file>
+		<file>cmyk.jpg</file>
+		<file>exif-orientation-6.jpg</file>
+		<file>gray.jpg</file>
+		<file>progressive-420.jpg</file>
+		<file>restart-420.jpg</file>
+	</qresource>
+</RCC>
