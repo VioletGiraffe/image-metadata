@@ -284,6 +284,31 @@ TEST_CASE("readJpegTraits: empty without a valid frame header followed by the fi
 	}
 }
 
+TEST_CASE("readJpegTraits: TEM and RSTn before the first scan skipped as markers without a length", "[jpeg]")
+{
+	const QByteArray frame = frameSegment(0xC0, FrameSize, Yuv420);
+	for (const char code : { '\x01', '\xD0', '\xD7' })
+	{
+		CAPTURE(int{ static_cast<uchar>(code) });
+		const QByteArray marker = QByteArray{ "\xFF" } + code;
+		const std::optional<JpegTraits> traits = readJpegTraits(jpegFile(marker + frame + marker));
+		REQUIRE(traits);
+		CHECK(traits->storedSize == FrameSize);
+	}
+
+	SECTION("the file cut anywhere before the scan")
+	{
+		const QByteArray rst0{ "\xFF\xD0" };
+		const QByteArray whole = jpegFile(rst0 + frame);
+		const qsizetype scanMarkerEnd = Soi.size() + rst0.size() + frame.size() + 4;
+		for (qsizetype cut = 0; cut < whole.size(); ++cut)
+		{
+			CAPTURE(cut);
+			CHECK(readJpegTraits(whole.first(cut)).has_value() == (cut >= scanMarkerEnd));
+		}
+	}
+}
+
 TEST_CASE("readJpegUprightSize: the frame's size turned by the first EXIF's orientation", "[jpeg]")
 {
 	const QByteArray frame = frameSegment(0xC0, FrameSize, Yuv420);

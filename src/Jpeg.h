@@ -40,7 +40,7 @@ struct JpegWalk
 template <typename Visitor>
 JpegWalk forEachJpegSegment(QByteArrayView jpeg, const Visitor& visit, qsizetype start = 2)
 {
-	// Each marker is FF, its code and a big-endian length that counts itself
+	// Each marker is FF, its code and a big-endian length that counts itself, except the parameterless TEM and RSTn
 	qsizetype pos = start;
 	while (pos + 4 <= jpeg.size())
 	{
@@ -51,6 +51,11 @@ JpegWalk forEachJpegSegment(QByteArrayView jpeg, const Visitor& visit, qsizetype
 		if (marker == 0xFF) // fill byte
 		{
 			++pos;
+			continue;
+		}
+		if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) // TEM, RST0-RST7: no length; skipped, as libjpeg skips them
+		{
+			pos += 2;
 			continue;
 		}
 		if (marker == 0xDA) // SOS
