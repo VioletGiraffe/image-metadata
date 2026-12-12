@@ -10,6 +10,7 @@ Image file parsing with no image library: Qt Core and Gui, and the `cpputils` an
 | `ExifValues.h` | an entry's values decoded by type, text included |
 | `ExifTagNames.h` | the specification name of a tag |
 | `CaptureMetadata.h` | the common capture fields decoded, and English names for EXIF codes |
+| `MetadataRows.h` | the capture fields and the EXIF tags as display text, in titled groups of rows; the value formats |
 
 Build: `image-metadata.pro`, a static library.
 

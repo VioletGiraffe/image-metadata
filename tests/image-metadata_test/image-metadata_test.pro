@@ -40,6 +40,7 @@ HEADERS += MetadataTestData.h
 SOURCES += \
 	main.cpp \
 	ExifTests.cpp \
-	JpegTests.cpp
+	JpegTests.cpp \
+	MetadataRowsTests.cpp
 
 RESOURCES += data/samples.qrc
