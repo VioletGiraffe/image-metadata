@@ -83,6 +83,16 @@ struct JpegComponent
 // The luma's sampling relative to the chroma's, as horizontal and vertical ratios: 4:2:0 is 2x2
 enum class JpegChromaSubsampling : uint8_t { Gray, Chroma444, Chroma422, Chroma420, Chroma440, Chroma411, Chroma441, Other };
 
+// How the Huffman tables a JPEG defines before its first scan were made
+enum class JpegHuffmanTables : uint8_t
+{
+	NotProbed, // a frame other than SOF0 or SOF1, or a DHT segment that does not parse
+	None,      // no DHT segment: decoders assume the standard tables
+	Standard,  // every table is one of the JPEG standard's example tables (Annex K.3): not optimized
+	Optimized, // a table lists fewer symbols than its standard counterpart: most likely built from this image's statistics
+	Custom,    // tables other than the standard ones with every symbol listed: an encoder's own fixed tables
+};
+
 // What a JPEG's frame header and the other segments before its first scan declare
 struct JpegTraits
 {
@@ -94,6 +104,7 @@ struct JpegTraits
 	bool lossless = false;
 	bool arithmetic = false; // arithmetic entropy coding, not Huffman
 	int restartInterval = 0; // MCUs between restart markers; 0 without them
+	JpegHuffmanTables huffmanTables = JpegHuffmanTables::NotProbed;
 
 	// Other for a component count other than 1, 3 or 4, chroma components sampled differently, a fourth component sampled unlike
 	// the first, or ratios the enum does not name

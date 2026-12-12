@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -47,6 +48,34 @@ const QSize FrameSize{ 640, 480 };
 	return segment(0xDD, bytesOf(interval, ByteOrder::Big));
 }
 
+struct HuffmanTable
+{
+	uint8_t classAndId; // 0x0n DC, 0x1n AC
+	std::vector<uint8_t> counts; // by code length 1 to 16
+	std::vector<uint8_t> symbols;
+};
+
+[[nodiscard]] QByteArray huffmanSegment(const std::vector<HuffmanTable>& tables)
+{
+	QByteArray payload;
+	for (const HuffmanTable& table : tables)
+	{
+		payload += static_cast<char>(table.classAndId);
+		for (const uint8_t count : table.counts)
+			payload += static_cast<char>(count);
+		for (const uint8_t symbol : table.symbols)
+			payload += static_cast<char>(symbol);
+	}
+	return segment(0xC4, payload);
+}
+
+// The standard's luminance DC table (Annex K.3.3.1)
+const HuffmanTable StandardDcTable{ 0x00, { 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0 }, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } };
+// Three of the twelve DC symbols
+const HuffmanTable OptimizedDcTable{ 0x01, { 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 1, 2 } };
+// All twelve DC symbols, coded otherwise than the standard's tables
+const HuffmanTable CustomDcTable{ 0x01, { 0, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 } };
+
 [[nodiscard]] JpegTraits traitsOf(const QByteArray& segments)
 {
 	std::optional<JpegTraits> traits = readJpegTraits(jpegFile(segments));
@@ -79,18 +108,20 @@ TEST_CASE("readJpegTraits: sample files from other encoders", "[jpeg]")
 		JpegChromaSubsampling subsampling;
 		bool progressive, arithmetic;
 		int restartInterval;
+		JpegHuffmanTables huffmanTables; // ImageMagick optimizes them, Pillow does not by default
 	};
+	using enum JpegHuffmanTables;
 	const Expected expected[]{
-		{ "baseline-444.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma444, false, false, 0 },
-		{ "baseline-422.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma422, false, false, 0 },
-		{ "baseline-420.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma420, false, false, 0 },
-		{ "baseline-440.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma440, false, false, 0 },
-		{ "baseline-411.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma411, false, false, 0 },
-		{ "gray.jpg", { 16, 16 }, 1, JpegChromaSubsampling::Gray, false, false, 0 },
-		{ "cmyk.jpg", { 16, 16 }, 4, JpegChromaSubsampling::Chroma420, false, false, 0 },
-		{ "progressive-420.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma420, true, false, 0 },
-		{ "arithmetic-420.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma420, false, true, 0 },
-		{ "restart-420.jpg", { 32, 16 }, 3, JpegChromaSubsampling::Chroma420, false, false, 1 },
+		{ "baseline-444.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma444, false, false, 0, Optimized },
+		{ "baseline-422.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma422, false, false, 0, Optimized },
+		{ "baseline-420.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma420, false, false, 0, Optimized },
+		{ "baseline-440.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma440, false, false, 0, Optimized },
+		{ "baseline-411.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma411, false, false, 0, Optimized },
+		{ "gray.jpg", { 16, 16 }, 1, JpegChromaSubsampling::Gray, false, false, 0, Optimized },
+		{ "cmyk.jpg", { 16, 16 }, 4, JpegChromaSubsampling::Chroma420, false, false, 0, Optimized },
+		{ "progressive-420.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma420, true, false, 0, NotProbed },
+		{ "arithmetic-420.jpg", { 16, 16 }, 3, JpegChromaSubsampling::Chroma420, false, true, 0, NotProbed },
+		{ "restart-420.jpg", { 32, 16 }, 3, JpegChromaSubsampling::Chroma420, false, false, 1, Standard },
 	};
 	for (const Expected& sample : expected)
 	{
@@ -106,6 +137,49 @@ TEST_CASE("readJpegTraits: sample files from other encoders", "[jpeg]")
 		CHECK(traits->arithmetic == sample.arithmetic);
 		CHECK_FALSE(traits->lossless);
 		CHECK(traits->restartInterval == sample.restartInterval);
+		CHECK(traits->huffmanTables == sample.huffmanTables);
+	}
+	CHECK(readJpegTraits(sampleFile("exif-orientation-6.jpg"))->huffmanTables == Standard);
+}
+
+TEST_CASE("readJpegTraits: the Huffman tables before the first scan compared with the standard's", "[jpeg]")
+{
+	using enum JpegHuffmanTables;
+	const QByteArray baseline = frameSegment(0xC0, FrameSize, Yuv420);
+	const auto tablesOf = [&](const QByteArray& segments) { return traitsOf(segments).huffmanTables; };
+
+	CHECK(tablesOf(baseline) == None);
+	CHECK(tablesOf(huffmanSegment({ StandardDcTable }) + baseline) == Standard);
+	CHECK(tablesOf(baseline + huffmanSegment({ StandardDcTable })) == Standard);
+	CHECK(tablesOf(baseline + huffmanSegment({ OptimizedDcTable })) == Optimized);
+	CHECK(tablesOf(baseline + huffmanSegment({ CustomDcTable })) == Custom);
+	CHECK(tablesOf(frameSegment(0xC1, FrameSize, Yuv420) + huffmanSegment({ OptimizedDcTable })) == Optimized);
+
+	SECTION("several tables, in one segment or several: any optimized one decides, then any custom one")
+	{
+		CHECK(tablesOf(baseline + huffmanSegment({ StandardDcTable, CustomDcTable })) == Custom);
+		CHECK(tablesOf(baseline + huffmanSegment({ CustomDcTable, OptimizedDcTable, StandardDcTable })) == Optimized);
+		CHECK(tablesOf(baseline + huffmanSegment({ StandardDcTable }) + huffmanSegment({ OptimizedDcTable })) == Optimized);
+	}
+
+	SECTION("an AC table with fewer than the standard's 162 symbols is optimized")
+	{
+		const HuffmanTable ac{ 0x10, { 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, { 0x00, 0x01 } };
+		CHECK(tablesOf(baseline + huffmanSegment({ ac })) == Optimized);
+	}
+
+	SECTION("not probed for other frames, or tables that do not parse")
+	{
+		for (const uint8_t marker : std::initializer_list<uint8_t>{ 0xC2, 0xC3, 0xC5, 0xC9 })
+		{
+			const int markerCode = marker;
+			CAPTURE(markerCode);
+			CHECK(tablesOf(frameSegment(marker, FrameSize, Yuv420) + huffmanSegment({ StandardDcTable })) == NotProbed);
+		}
+
+		CHECK(tablesOf(baseline + segment(0xC4, huffmanSegment({ StandardDcTable }).sliced(4).chopped(1))) == NotProbed); // a symbol short
+		CHECK(tablesOf(baseline + segment(0xC4, QByteArray(10, '\0'))) == NotProbed);                                    // counts cut short
+		CHECK(tablesOf(baseline + huffmanSegment({ { 0x20, StandardDcTable.counts, StandardDcTable.symbols } })) == NotProbed); // class 2
 	}
 }
 
