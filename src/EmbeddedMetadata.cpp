@@ -78,7 +78,8 @@ EmbeddedMetadata readJpeg(QByteArrayView jpeg)
 			metadata.iccProfile.append(part);
 	}
 
-	if (const std::optional<JpegTraits> traits = readJpegTraits(jpeg))
+	metadata.jpegTraits = readJpegTraits(jpeg);
+	if (const std::optional<JpegTraits>& traits = metadata.jpegTraits)
 	{
 		if (traits->precision > 0)
 			metadata.bitDepth = BitDepth{ .bits = traits->precision };

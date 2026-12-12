@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Exif.h"
+#include "Jpeg.h"
 
 DISABLE_COMPILER_WARNINGS
 #include <QByteArray>
@@ -46,7 +47,7 @@ struct Channels
 	bool operator==(const Channels&) const = default;
 };
 
-// The EXIF, the ICC profile, the bit depth and the channels an image file states
+// The EXIF, the ICC profile, the bit depth and the channels an image file states; a JPEG's traits
 struct EmbeddedMetadata
 {
 	// A TIFF's describe its first page:
@@ -58,6 +59,7 @@ struct EmbeddedMetadata
 	std::optional<BitDepth> bitDepth; // absent where the file does not state it, or where the samples differ in depth or format
 	std::optional<Channels> channels; // absent where the file does not state them, or states a layout Channels does not name
 	int pageCount = 0; // a TIFF's, as tiffPageCount() counts them; 0 for other formats
+	std::optional<JpegTraits> jpegTraits; // a JPEG's, where its headers parse
 };
 
 // A JPEG's, a TIFF's, a PNG's, a WebP's, a GIF's or a BMP's, by content; empty for any other file

@@ -193,6 +193,12 @@ void forEachEntry(const TiffView& tiff, const Visitor& visit)
 	visitIfd(tiff, ExifDirectory::Ifd0, tiff.read32(4), visit);
 }
 
+// colorSpace: the Exif IFD's ColorSpace; interoperabilityIndexR03: the Interoperability IFD's index starts with "R03"
+bool isAdobeRgbDeclaration(std::optional<uint16_t> colorSpace, bool interoperabilityIndexR03) noexcept
+{
+	return colorSpace == 2 || (colorSpace == 0xFFFF && interoperabilityIndexR03);
+}
+
 ExifMetadata metadataFromExifTiff(QByteArrayView bytes) noexcept
 {
 	const std::optional<TiffView> tiff = tiffView(bytes);
@@ -211,7 +217,7 @@ ExifMetadata metadataFromExifTiff(QByteArrayView bytes) noexcept
 		else if (entry.directory == ExifDirectory::Interoperability && entry.tag == InteroperabilityIndexTag)
 			interoperabilityIndexR03 = tiff->bytes.sliced(entry.valueOffset, entry.valueSize).startsWith("R03");
 	});
-	metadata.adobeRgb = colorSpace == 2 || (colorSpace == 0xFFFF && interoperabilityIndexR03);
+	metadata.adobeRgb = isAdobeRgbDeclaration(colorSpace, interoperabilityIndexR03);
 	return metadata;
 }
 
@@ -304,6 +310,20 @@ ExifTags exifTagsFromTiff(QByteArrayView bytes)
 		tags.entries.push_back({ entry.directory, entry.tag, entry.type, entry.count, tiff->bytes.sliced(entry.valueOffset, entry.valueSize).toByteArray() });
 	});
 	return tags;
+}
+
+bool declaresAdobeRgb(const ExifTags& tags) noexcept
+{
+	std::optional<uint16_t> colorSpace;
+	bool interoperabilityIndexR03 = false;
+	for (const ExifEntry& entry : tags.entries)
+	{
+		if (entry.directory == ExifDirectory::Exif && entry.tag == ColorSpaceTag && entry.type == ShortType && entry.count >= 1)
+			colorSpace = tags.littleEndian ? qFromLittleEndian<uint16_t>(entry.value.data()) : qFromBigEndian<uint16_t>(entry.value.data());
+		else if (entry.directory == ExifDirectory::Interoperability && entry.tag == InteroperabilityIndexTag)
+			interoperabilityIndexR03 = entry.value.startsWith("R03");
+	}
+	return isAdobeRgbDeclaration(colorSpace, interoperabilityIndexR03);
 }
 
 int tiffPageCount(QByteArrayView bytes)

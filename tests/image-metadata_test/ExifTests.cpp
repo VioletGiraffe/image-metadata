@@ -3,6 +3,7 @@
 #include "Exif.h"
 #include "ExifTagNames.h"
 #include "ExifValues.h"
+#include "Jpeg.h"
 #include "MetadataTestData.h"
 
 #include "3rdparty/catch2/catch.hpp"
@@ -29,9 +30,12 @@ namespace {
 	return jpegFile(exifSegment(exifTiff(order, { { OrientationTag, orientation } })));
 }
 
-[[nodiscard]] bool declaresAdobeRgb(const QByteArray& tiff)
+// readJpegExif()'s verdict, which declaresAdobeRgb() must match for the same EXIF
+[[nodiscard]] bool adobeRgbDeclared(const QByteArray& tiff)
 {
-	return readJpegExif(jpegFile(exifSegment(tiff))).adobeRgb;
+	const bool fromJpeg = readJpegExif(jpegFile(exifSegment(tiff))).adobeRgb;
+	REQUIRE(declaresAdobeRgb(exifTagsFromTiff(tiff)) == fromJpeg);
+	return fromJpeg;
 }
 
 // Entries in every directory, with values in and out of their entries; the MakerNote's length is odd
@@ -232,41 +236,41 @@ TEST_CASE("readJpegExif orientation: malformed input yields none", "[exif]")
 	}
 }
 
-TEST_CASE("readJpegExif Adobe RGB: ColorSpace 2 or uncalibrated with the interoperability index R03", "[exif]")
+TEST_CASE("readJpegExif and declaresAdobeRgb: ColorSpace 2 or uncalibrated with the interoperability index R03", "[exif]")
 {
 	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
 	{
 		const bool littleEndian = order == ByteOrder::Little;
 		CAPTURE(littleEndian);
-		REQUIRE(declaresAdobeRgb(exifTiffWithColorSpace(order, 0xFFFF, "R03")));
-		REQUIRE(declaresAdobeRgb(exifTiffWithColorSpace(order, 2)));
+		REQUIRE(adobeRgbDeclared(exifTiffWithColorSpace(order, 0xFFFF, "R03")));
+		REQUIRE(adobeRgbDeclared(exifTiffWithColorSpace(order, 2)));
 
-		REQUIRE_FALSE(declaresAdobeRgb(exifTiffWithColorSpace(order, 1)));          // sRGB
-		REQUIRE_FALSE(declaresAdobeRgb(exifTiffWithColorSpace(order, 1, "R03")));
-		REQUIRE_FALSE(declaresAdobeRgb(exifTiffWithColorSpace(order, 0xFFFF)));
-		REQUIRE_FALSE(declaresAdobeRgb(exifTiffWithColorSpace(order, 0xFFFF, "R98"))); // DCF's sRGB
+		REQUIRE_FALSE(adobeRgbDeclared(exifTiffWithColorSpace(order, 1)));          // sRGB
+		REQUIRE_FALSE(adobeRgbDeclared(exifTiffWithColorSpace(order, 1, "R03")));
+		REQUIRE_FALSE(adobeRgbDeclared(exifTiffWithColorSpace(order, 0xFFFF)));
+		REQUIRE_FALSE(adobeRgbDeclared(exifTiffWithColorSpace(order, 0xFFFF, "R98"))); // DCF's sRGB
 	}
 
 	REQUIRE_FALSE(readJpegExif(jpegWithOrientation(6)).adobeRgb);
 }
 
-TEST_CASE("readJpegExif Adobe RGB: malformed input yields none", "[exif]")
+TEST_CASE("readJpegExif and declaresAdobeRgb: malformed input yields none", "[exif]")
 {
 	const QByteArray tiff = exifTiffWithColorSpace(ByteOrder::Little, 0xFFFF, "R03");
-	REQUIRE(declaresAdobeRgb(tiff));
+	REQUIRE(adobeRgbDeclared(tiff));
 
 	// Every cut through the index or before it; the interoperability IFD's next-IFD offset ends the data and is never read
 	for (qsizetype cut = 0; cut < tiff.size() - 4; ++cut)
 	{
 		CAPTURE(cut);
-		REQUIRE_FALSE(declaresAdobeRgb(tiff.first(cut)));
+		REQUIRE_FALSE(adobeRgbDeclared(tiff.first(cut)));
 	}
 
 	SECTION("a sub-IFD offset past the end")
 	{
 		QByteArray damaged = tiff;
 		damaged[8 + 2 + 8] = 100; // IFD0's Exif IFD pointer
-		REQUIRE_FALSE(declaresAdobeRgb(damaged));
+		REQUIRE_FALSE(adobeRgbDeclared(damaged));
 	}
 }
 
@@ -601,6 +605,20 @@ TEST_CASE("readEmbeddedMetadata bit depth: a JPEG's frame precision; a PNG's IHD
 	CHECK_FALSE(readEmbeddedMetadata(png(0, 2)).bitDepth);
 
 	CHECK(readEmbeddedMetadata(webp(webpChunk("VP8L", "data"))).bitDepth == BitDepth{ .bits = 8 });
+}
+
+TEST_CASE("readEmbeddedMetadata JPEG traits: readJpegTraits()'s; none for other files", "[exif]")
+{
+	// SOF1: 12 bits, 16x16, one component sampled 1x1
+	const QByteArray jpeg = jpegFile(segment(0xC1, QByteArray{ "\x0C\x00\x10\x00\x10\x01\x01\x11\x00", 9 }));
+	const std::optional<JpegTraits> traits = readEmbeddedMetadata(jpeg).jpegTraits;
+	REQUIRE(traits);
+	CHECK(traits->storedSize == QSize{ 16, 16 });
+	CHECK(traits->precision == 12);
+	CHECK(traits->components == readJpegTraits(jpeg)->components);
+
+	CHECK_FALSE(readEmbeddedMetadata(jpegFile({})).jpegTraits);
+	CHECK_FALSE(readEmbeddedMetadata(webp(webpChunk("VP8L", "data"))).jpegTraits);
 }
 
 TEST_CASE("readEmbeddedMetadata TIFF bit depth: BitsPerSample and SampleFormat taken from the tags; palette; unequal samples", "[exif]")

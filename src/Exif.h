@@ -57,6 +57,8 @@ struct ExifTags
 [[nodiscard]] ExifTags exifTagsFromApp1(QByteArrayView payload);
 // As exifTagsFromApp1(), for a TIFF structure without the APP1 header: a TIFF file, or a PNG's eXIf chunk
 [[nodiscard]] ExifTags exifTagsFromTiff(QByteArrayView tiff);
+// As ExifMetadata::adobeRgb, for EXIF from any format
+[[nodiscard]] bool declaresAdobeRgb(const ExifTags& tags) noexcept;
 // A TIFF file's pages: the IFDs chained from IFD0 by their next-IFD offsets, less those NewSubfileType or the older SubfileType marks
 // as reduced-resolution images. 0 without a TIFF header.
 [[nodiscard]] int tiffPageCount(QByteArrayView tiff);
