@@ -63,7 +63,7 @@ QString captureTimeText(const CaptureTime& captureTime)
 	{
 		const int offset = std::abs(*captureTime.utcOffsetSeconds);
 		text += QStringLiteral(" UTC%1%2:%3").arg(*captureTime.utcOffsetSeconds < 0 ? u'-' : u'+')
-			.arg(offset / 3600, 2, 10, u'0').arg(offset % 3600 / 60, 2, 10, u'0');
+			.arg(offset / 3600, 2, 10, QChar('0')).arg(offset % 3600 / 60, 2, 10, QChar('0'));
 	}
 	return text;
 }
@@ -167,7 +167,7 @@ std::vector<MetadataRow> exifRows(const ExifTags& tags, ExifDirectory directory)
 	for (const ExifEntry* entry : entries)
 	{
 		const std::string_view name = exifTagName(directory, entry->tag);
-		const QString number = QStringLiteral("0x") + QStringLiteral("%1").arg(entry->tag, 4, 16, u'0').toUpper();
+		const QString number = QStringLiteral("0x") + QStringLiteral("%1").arg(entry->tag, 4, 16, QChar('0')).toUpper();
 		rows.push_back({
 			.key = name.empty() ? QObject::tr("Tag %1").arg(number) : QString::fromLatin1(name.data(), static_cast<qsizetype>(name.size())),
 			.value = exifValueText(exifEntryValue(*entry, tags.littleEndian)),
