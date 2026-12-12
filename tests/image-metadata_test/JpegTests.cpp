@@ -4,8 +4,6 @@
 #include "3rdparty/catch2/catch.hpp"
 
 #include <QByteArray>
-#include <QFile>
-#include <QLatin1String>
 #include <QSize>
 #include <QString>
 
@@ -86,14 +84,6 @@ const HuffmanTable CustomDcTable{ 0x01, { 0, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0,
 [[nodiscard]] JpegChromaSubsampling subsamplingOf(const std::vector<Sampling>& components)
 {
 	return traitsOf(frameSegment(0xC0, FrameSize, components)).chromaSubsampling();
-}
-
-// One of data/samples.qrc's files
-[[nodiscard]] QByteArray sampleFile(const char* name)
-{
-	QFile file{ QStringLiteral(":/image-metadata/") + QLatin1String{ name } };
-	REQUIRE(file.open(QIODevice::ReadOnly));
-	return file.readAll();
 }
 
 } // namespace

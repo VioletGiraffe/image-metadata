@@ -675,6 +675,41 @@ TEST_CASE("readEmbeddedMetadata channels: a JPEG's color space; a PNG's color ty
 	}
 }
 
+TEST_CASE("readEmbeddedMetadata TIFF samples: the bit depth and the channels of files ImageMagick wrote; the first of two pages", "[exif]")
+{
+	using Model = Channels::Model;
+	constexpr SampleFormat Unsigned = SampleFormat::UnsignedInteger;
+	struct Expected
+	{
+		const char* name;
+		BitDepth bitDepth;
+		Channels channels;
+	};
+	const Expected expected[]{
+		{ "tiff-rgb8.tif", { .bits = 8, .format = Unsigned }, { .count = 3, .model = Model::Rgb } },
+		{ "tiff-rgba16-be.tif", { .bits = 16, .format = Unsigned }, { .count = 4, .model = Model::Rgb, .alpha = true } },
+		{ "tiff-gray8.tif", { .bits = 8, .format = Unsigned }, { .count = 1, .model = Model::Gray } },
+		{ "tiff-bilevel.tif", { .bits = 1, .format = Unsigned }, { .count = 1, .model = Model::Gray } },
+		{ "tiff-palette.tif", { .bits = 4, .unit = BitDepth::Unit::PaletteIndex }, { .count = 1, .model = Model::Palette } },
+		{ "tiff-cmyk8.tif", { .bits = 8, .format = Unsigned }, { .count = 4, .model = Model::Cmyk } },
+		{ "tiff-float32.tif", { .bits = 32, .format = SampleFormat::Float }, { .count = 3, .model = Model::Rgb } },
+		{ "tiff-ycbcr-jpeg.tif", { .bits = 8, .format = Unsigned }, { .count = 3, .model = Model::YCbCr } },
+		{ "tiff-two-pages.tif", { .bits = 8, .format = Unsigned }, { .count = 1, .model = Model::Gray } }, // the second page is 16-bit RGB
+	};
+	constexpr uint16_t ImageWidthTag = 0x0100;
+	for (const Expected& sample : expected)
+	{
+		CAPTURE(sample.name);
+		const EmbeddedMetadata metadata = readEmbeddedMetadata(sampleFile(sample.name));
+		CHECK(metadata.bitDepth == sample.bitDepth);
+		CHECK(metadata.channels == sample.channels);
+		for (const uint16_t tag : { BitsPerSampleTag, PhotometricTag, SamplesPerPixelTag, ExtraSamplesTag, SampleFormatTag })
+			CHECK_FALSE(findEntry(metadata.exif, ExifDirectory::Ifd0, tag));
+		CHECK(findEntry(metadata.exif, ExifDirectory::Ifd0, ImageWidthTag)); // the other structure tags stay
+	}
+	CHECK_FALSE(readEmbeddedMetadata(sampleFile("tiff-rgba16-be.tif")).exif.littleEndian);
+}
+
 TEST_CASE("readEmbeddedMetadata WebP channels: lossy YCbCr; lossless RGB; alpha from ALPH or VP8L or VP8X; an animation's first frame", "[exif]")
 {
 	using Model = Channels::Model;

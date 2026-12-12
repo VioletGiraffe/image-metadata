@@ -11,5 +11,14 @@
 		<file>gray.jpg</file>
 		<file>progressive-420.jpg</file>
 		<file>restart-420.jpg</file>
+		<file>tiff-bilevel.tif</file>
+		<file>tiff-cmyk8.tif</file>
+		<file>tiff-float32.tif</file>
+		<file>tiff-gray8.tif</file>
+		<file>tiff-palette.tif</file>
+		<file>tiff-rgb8.tif</file>
+		<file>tiff-rgba16-be.tif</file>
+		<file>tiff-two-pages.tif</file>
+		<file>tiff-ycbcr-jpeg.tif</file>
 	</qresource>
 </RCC>

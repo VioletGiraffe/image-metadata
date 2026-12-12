@@ -1,10 +1,15 @@
 #pragma once
 
-// Builders for JPEG segments, TIFF structures and PNG chunks, and lookups in what the parsers return
+// Builders for JPEG segments, TIFF structures and PNG chunks, lookups in what the parsers return, and the sample files
 
 #include "Exif.h"
 
+#include "3rdparty/catch2/catch.hpp"
+
 #include <QByteArray>
+#include <QFile>
+#include <QLatin1String>
+#include <QString>
 #include <QtEndian>
 
 #include <algorithm>
@@ -197,4 +202,12 @@ struct TestEntry
 {
 	const auto entry = std::ranges::find_if(tags.entries, [&](const ImageMetadata::ExifEntry& e) { return e.directory == directory && e.tag == tag; });
 	return entry != tags.entries.end() ? &*entry : nullptr;
+}
+
+// One of data/samples.qrc's files
+[[nodiscard]] inline QByteArray sampleFile(const char* name)
+{
+	QFile file{ QStringLiteral(":/image-metadata/") + QLatin1String{ name } };
+	REQUIRE(file.open(QIODevice::ReadOnly));
+	return file.readAll();
 }
