@@ -49,12 +49,15 @@ struct Channels
 // The EXIF, the ICC profile, the bit depth and the channels an image file states
 struct EmbeddedMetadata
 {
-	// A TIFF's without the BitsPerSample and SampleFormat that bitDepth holds, and without the SamplesPerPixel,
-	// PhotometricInterpretation and ExtraSamples that channels holds
+	// A TIFF's describe its first page:
+	// - without the BitsPerSample and SampleFormat that bitDepth holds;
+	// - without the SamplesPerPixel, PhotometricInterpretation and ExtraSamples that channels holds;
+	// - without IFD1: the IFDs after IFD0 are its other pages or reduced-resolution images, not EXIF's thumbnail.
 	ExifTags exif;
 	QByteArray iccProfile; // empty without one
 	std::optional<BitDepth> bitDepth; // absent where the file does not state it, or where the samples differ in depth or format
 	std::optional<Channels> channels; // absent where the file does not state them, or states a layout Channels does not name
+	int pageCount = 0; // a TIFF's, as tiffPageCount() counts them; 0 for other formats
 };
 
 // A JPEG's, a TIFF's, a PNG's, a WebP's, a GIF's or a BMP's, by content; empty for any other file

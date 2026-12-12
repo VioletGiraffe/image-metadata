@@ -178,9 +178,12 @@ EmbeddedMetadata readTiff(QByteArrayView tiff)
 
 	metadata.bitDepth = tiffBitDepth(metadata.exif);
 	metadata.channels = tiffChannels(metadata.exif);
-	// The tags bitDepth and channels hold
+	metadata.pageCount = tiffPageCount(tiff);
+	// IFD1, and the tags bitDepth and channels hold
 	const bool hasBitDepth = metadata.bitDepth.has_value(), hasChannels = metadata.channels.has_value();
 	std::erase_if(metadata.exif.entries, [&](const ExifEntry& entry) {
+		if (entry.directory == ExifDirectory::Ifd1)
+			return true;
 		if (entry.directory != ExifDirectory::Ifd0)
 			return false;
 		return (hasBitDepth && (entry.tag == BitsPerSampleTag || entry.tag == SampleFormatTag))

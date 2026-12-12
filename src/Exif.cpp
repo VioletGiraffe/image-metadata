@@ -13,6 +13,7 @@ RESTORE_COMPILER_WARNINGS
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -303,6 +304,40 @@ ExifTags exifTagsFromTiff(QByteArrayView bytes)
 		tags.entries.push_back({ entry.directory, entry.tag, entry.type, entry.count, tiff->bytes.sliced(entry.valueOffset, entry.valueSize).toByteArray() });
 	});
 	return tags;
+}
+
+int tiffPageCount(QByteArrayView bytes)
+{
+	const std::optional<TiffView> tiff = tiffView(bytes);
+	if (!tiff)
+		return 0;
+
+	constexpr uint16_t NewSubfileTypeTag = 0x00FE, SubfileTypeTag = 0x00FF;
+	int pages = 0;
+	std::set<qsizetype> visitedIfds; // a chain that loops back ends where it does
+	for (qsizetype ifd = tiff->read32(4); ifd != 0 && visitedIfds.insert(ifd).second;)
+	{
+		const std::optional<qsizetype> nextField = tiff->nextIfdField(ifd);
+		if (!nextField)
+			break;
+
+		bool reducedResolution = false;
+		for (qsizetype entry = ifd + 2; entry < *nextField; entry += 12)
+		{
+			const uint16_t tag = tiff->read16(entry);
+			if (tag != NewSubfileTypeTag && tag != SubfileTypeTag)
+				continue;
+
+			const uint32_t value = tiff->read16(entry + 2) == ShortType ? tiff->read16(entry + 8) : tiff->read32(entry + 8);
+			// NewSubfileType: bit 0. The older SubfileType: the value 2.
+			reducedResolution = tag == NewSubfileTypeTag ? (value & 1) != 0 : value == 2;
+		}
+		if (!reducedResolution)
+			++pages;
+
+		ifd = tiff->read32(*nextField);
+	}
+	return pages;
 }
 
 std::optional<qsizetype> ExifTagsAssembler::takenValueSize(ExifDirectory directory, uint16_t tag, uint16_t type, uint32_t count, int ifd0Index) const

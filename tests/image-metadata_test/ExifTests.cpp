@@ -684,6 +684,7 @@ TEST_CASE("readEmbeddedMetadata TIFF samples: the bit depth and the channels of 
 		const char* name;
 		BitDepth bitDepth;
 		Channels channels;
+		int pageCount = 1;
 	};
 	const Expected expected[]{
 		{ "tiff-rgb8.tif", { .bits = 8, .format = Unsigned }, { .count = 3, .model = Model::Rgb } },
@@ -694,7 +695,7 @@ TEST_CASE("readEmbeddedMetadata TIFF samples: the bit depth and the channels of 
 		{ "tiff-cmyk8.tif", { .bits = 8, .format = Unsigned }, { .count = 4, .model = Model::Cmyk } },
 		{ "tiff-float32.tif", { .bits = 32, .format = SampleFormat::Float }, { .count = 3, .model = Model::Rgb } },
 		{ "tiff-ycbcr-jpeg.tif", { .bits = 8, .format = Unsigned }, { .count = 3, .model = Model::YCbCr } },
-		{ "tiff-two-pages.tif", { .bits = 8, .format = Unsigned }, { .count = 1, .model = Model::Gray } }, // the second page is 16-bit RGB
+		{ "tiff-two-pages.tif", { .bits = 8, .format = Unsigned }, { .count = 1, .model = Model::Gray }, 2 }, // the second page is 16-bit RGB
 	};
 	constexpr uint16_t ImageWidthTag = 0x0100;
 	for (const Expected& sample : expected)
@@ -703,11 +704,39 @@ TEST_CASE("readEmbeddedMetadata TIFF samples: the bit depth and the channels of 
 		const EmbeddedMetadata metadata = readEmbeddedMetadata(sampleFile(sample.name));
 		CHECK(metadata.bitDepth == sample.bitDepth);
 		CHECK(metadata.channels == sample.channels);
+		CHECK(metadata.pageCount == sample.pageCount);
+		CHECK(std::ranges::none_of(metadata.exif.entries, [](const ExifEntry& entry) { return entry.directory == ExifDirectory::Ifd1; }));
 		for (const uint16_t tag : { BitsPerSampleTag, PhotometricTag, SamplesPerPixelTag, ExtraSamplesTag, SampleFormatTag })
 			CHECK_FALSE(findEntry(metadata.exif, ExifDirectory::Ifd0, tag));
 		CHECK(findEntry(metadata.exif, ExifDirectory::Ifd0, ImageWidthTag)); // the other structure tags stay
 	}
 	CHECK_FALSE(readEmbeddedMetadata(sampleFile("tiff-rgba16-be.tif")).exif.littleEndian);
+}
+
+TEST_CASE("tiffPageCount: the IFD chain less reduced-resolution images; a chain that loops back; no TIFF header", "[exif]")
+{
+	constexpr uint16_t NewSubfileTypeTag = 0x00FE, SubfileTypeTag = 0x00FF;
+	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
+	{
+		const TestEntry make{ MakeTag, AsciiType, 6, ascii("Canon") };
+		const auto subfileType = [order](uint16_t tag, uint16_t type, uint32_t value) {
+			return TestEntry{ tag, type, 1, type == ShortType ? bytesOf(static_cast<uint16_t>(value), order) : bytesOf(value, order) };
+		};
+		const auto pagesWithIfd1 = [&](const TestEntry& entry) { return tiffPageCount(tiffWithIfds(order, { make }, {}, {}, {}, { entry })); };
+
+		CHECK(tiffPageCount(tiffWithIfds(order, { make })) == 1);
+		CHECK(pagesWithIfd1(subfileType(NewSubfileTypeTag, LongType, 2)) == 2); // bit 1: a page
+		CHECK(pagesWithIfd1(subfileType(NewSubfileTypeTag, LongType, 1)) == 1); // bit 0: reduced resolution
+		CHECK(pagesWithIfd1(subfileType(NewSubfileTypeTag, ShortType, 1)) == 1);
+		CHECK(pagesWithIfd1(subfileType(SubfileTypeTag, ShortType, 2)) == 1); // the older tag: 2 is reduced resolution
+		CHECK(pagesWithIfd1(subfileType(SubfileTypeTag, ShortType, 3)) == 2); // 3: a page
+
+		// IFD0 at 8 without entries, its next-IFD offset pointing back at itself
+		const QByteArray looping = (order == ByteOrder::Little ? QByteArray{ "II" } : QByteArray{ "MM" }) + bytesOf<uint16_t>(42, order)
+			+ bytesOf<uint32_t>(8, order) + bytesOf<uint16_t>(0, order) + bytesOf<uint32_t>(8, order);
+		CHECK(tiffPageCount(looping) == 1);
+	}
+	CHECK(tiffPageCount("not a TIFF") == 0);
 }
 
 TEST_CASE("readEmbeddedMetadata WebP channels: lossy YCbCr; lossless RGB; alpha from ALPH or VP8L or VP8X; an animation's first frame", "[exif]")
