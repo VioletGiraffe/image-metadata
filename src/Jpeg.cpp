@@ -34,6 +34,7 @@ std::optional<JpegTraits> frameTraits(uchar marker, QByteArrayView frame)
 	JpegTraits traits{
 		.storedSize = storedFrameSize(frame),
 		.precision = static_cast<uchar>(frame[0]),
+		.baseline = n == 0,
 		.progressive = (n & 3) == 2,
 		.lossless = (n & 3) == 3,
 		.arithmetic = n >= 8,

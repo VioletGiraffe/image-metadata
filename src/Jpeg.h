@@ -89,6 +89,7 @@ struct JpegTraits
 	QSize storedSize;  // before EXIF's orientation; the height is 0 when a DNL segment after the first scan sets it
 	int precision = 8; // bits per sample
 	std::vector<JpegComponent> components;
+	bool baseline = false; // SOF0: the one coding process every decoder must support
 	bool progressive = false;
 	bool lossless = false;
 	bool arithmetic = false; // arithmetic entropy coding, not Huffman

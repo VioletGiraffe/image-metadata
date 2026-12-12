@@ -101,6 +101,7 @@ TEST_CASE("readJpegTraits: sample files from other encoders", "[jpeg]")
 		CHECK(traits->precision == 8);
 		CHECK(traits->components.size() == sample.componentCount);
 		CHECK(traits->chromaSubsampling() == sample.subsampling);
+		CHECK(traits->baseline == (!sample.progressive && !sample.arithmetic));
 		CHECK(traits->progressive == sample.progressive);
 		CHECK(traits->arithmetic == sample.arithmetic);
 		CHECK_FALSE(traits->lossless);
@@ -122,6 +123,7 @@ TEST_CASE("readJpegTraits: the frame header's size; precision; components", "[jp
 	CHECK(traits.precision == 8);
 	CHECK(traits.components == std::vector<JpegComponent>{ { 1, 2, 2 }, { 2, 1, 1 }, { 3, 1, 1 } });
 	CHECK(traits.chromaSubsampling() == JpegChromaSubsampling::Chroma420);
+	CHECK(traits.baseline);
 	CHECK_FALSE(traits.progressive);
 	CHECK_FALSE(traits.lossless);
 	CHECK_FALSE(traits.arithmetic);
@@ -135,22 +137,23 @@ TEST_CASE("readJpegTraits: the coding process from the frame marker", "[jpeg]")
 	struct Expected
 	{
 		uint8_t marker;
-		bool progressive, lossless, arithmetic;
+		bool baseline, progressive, lossless, arithmetic;
 	};
 	const Expected expected[]{
-		{ 0xC0, false, false, false },
-		{ 0xC1, false, false, false },
-		{ 0xC2, true, false, false },
-		{ 0xC3, false, true, false },
-		{ 0xC9, false, false, true },
-		{ 0xCA, true, false, true },
-		{ 0xCB, false, true, true },
+		{ 0xC0, true, false, false, false },
+		{ 0xC1, false, false, false, false },
+		{ 0xC2, false, true, false, false },
+		{ 0xC3, false, false, true, false },
+		{ 0xC9, false, false, false, true },
+		{ 0xCA, false, true, false, true },
+		{ 0xCB, false, false, true, true },
 	};
-	for (const auto& [marker, progressive, lossless, arithmetic] : expected)
+	for (const auto& [marker, baseline, progressive, lossless, arithmetic] : expected)
 	{
 		const int markerCode = marker;
 		CAPTURE(markerCode);
 		const JpegTraits traits = traitsOf(frameSegment(marker, FrameSize, Yuv420));
+		CHECK(traits.baseline == baseline);
 		CHECK(traits.progressive == progressive);
 		CHECK(traits.lossless == lossless);
 		CHECK(traits.arithmetic == arithmetic);
