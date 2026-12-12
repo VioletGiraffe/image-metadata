@@ -177,7 +177,7 @@ std::vector<MetadataRow> exifRows(const ExifTags& tags, ExifDirectory directory)
 	return rows;
 }
 
-QString codingProcessText(const JpegTraits& traits)
+QString frameCodingProcessText(const JpegTraits& traits)
 {
 	if (traits.baseline)
 		return QObject::tr("Baseline");
@@ -186,6 +186,12 @@ QString codingProcessText(const JpegTraits& traits)
 	if (traits.lossless)
 		return QObject::tr("Lossless");
 	return QObject::tr("Extended sequential");
+}
+
+QString codingProcessText(const JpegTraits& traits)
+{
+	const QString frameProcess = frameCodingProcessText(traits);
+	return traits.hierarchical ? QObject::tr("Hierarchical (%1)").arg(frameProcess) : frameProcess;
 }
 
 QString entropyCodingText(const JpegTraits& traits)

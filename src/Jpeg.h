@@ -86,7 +86,7 @@ enum class JpegChromaSubsampling : uint8_t { Gray, Chroma444, Chroma422, Chroma4
 // How the Huffman tables a JPEG defines before its first scan were made
 enum class JpegHuffmanTables : uint8_t
 {
-	NotProbed, // a frame other than an 8-bit SOF0 or SOF1, or a DHT segment that does not parse
+	NotProbed, // a frame other than an 8-bit SOF0 or SOF1, a hierarchical image, or a DHT segment that does not parse
 	None,      // no DHT segment: decoders assume the standard tables
 	Standard,  // every table is one of the JPEG standard's example tables (Annex K.3): not optimized
 	Optimized, // a table lists fewer symbols than its standard counterpart: most likely built from this image's statistics
@@ -99,6 +99,9 @@ struct JpegTraits
 	QSize storedSize;  // before EXIF's orientation; the height is 0 when a DNL segment after the first scan sets it
 	int precision = 8; // bits per sample
 	std::vector<JpegComponent> components;
+	// A DHP segment precedes the frame header: the frame is the first of several, and storedSize is the DHP's.
+	// The coding process flags and the components describe that first frame.
+	bool hierarchical = false;
 	bool baseline = false; // SOF0: the one coding process every decoder must support
 	bool progressive = false;
 	bool lossless = false;
@@ -116,7 +119,7 @@ struct JpegTraits
 
 struct JpegUprightSizeRead
 {
-	QSize size;                 // the frame's, with the orientation of the first EXIF before it applied
+	QSize size;                 // the frame's, or a hierarchical JPEG's DHP's; with the orientation of the first EXIF before it applied
 	qsizetype requiredSize = 0; // 0 unless the data ends before the frame header's end: as JpegWalk's, counted from position()
 };
 

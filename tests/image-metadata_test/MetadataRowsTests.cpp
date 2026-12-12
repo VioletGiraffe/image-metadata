@@ -115,6 +115,9 @@ TEST_CASE("jpegParametersGroup: the coding process; the entropy coding with its 
 	traits.progressive = traits.arithmetic = true;
 	CHECK(value("Coding process") == "Progressive");
 	CHECK(value("Entropy coding") == "Arithmetic");
+	traits.hierarchical = true;
+	CHECK(value("Coding process") == "Hierarchical (Progressive)");
+	traits.hierarchical = false;
 	traits.restartInterval = 4;
 	CHECK(value("Restart markers") == "Every 4 MCUs");
 

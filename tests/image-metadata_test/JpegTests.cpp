@@ -309,6 +309,27 @@ TEST_CASE("readJpegUprightSize: the frame's size turned by the first EXIF's orie
 	CHECK(readJpegUprightSize(Soi + frame.first(8)).isEmpty());
 }
 
+TEST_CASE("Hierarchical JPEG: the size from DHP; the coding process of the first frame; Huffman tables not probed", "[jpeg]")
+{
+	const QSize wholeSize = FrameSize * 2;
+	const QByteArray dhp = frameSegment(0xDE, wholeSize, Yuv420); // laid out as a frame header
+	const QByteArray firstFrame = frameSegment(0xC1, FrameSize, Yuv420);
+
+	const JpegTraits traits = traitsOf(dhp + huffmanSegment({ StandardDcTable }) + firstFrame);
+	CHECK(traits.hierarchical);
+	CHECK(traits.storedSize == wholeSize);
+	CHECK_FALSE(traits.baseline);
+	CHECK_FALSE(traits.progressive);
+	CHECK_FALSE(traits.lossless);
+	CHECK(traits.huffmanTables == JpegHuffmanTables::NotProbed);
+	CHECK_FALSE(traitsOf(firstFrame).hierarchical);
+	CHECK_FALSE(readJpegTraits(jpegFile(segment(0xDE, "abc") + firstFrame))); // DHP too short
+
+	const QByteArray exif = exifSegment(exifTiff(ByteOrder::Little, { { OrientationTag, 6 } }));
+	CHECK(readJpegUprightSize(jpegFile(dhp + firstFrame)) == wholeSize);
+	CHECK(readJpegUprightSize(jpegFile(exif + dhp + firstFrame)) == wholeSize.transposed());
+}
+
 TEST_CASE("JpegUprightSizeReader: where to continue when the data ends before the frame header", "[jpeg]")
 {
 	const QByteArray exif = exifSegment(exifTiff(ByteOrder::Little, { { OrientationTag, 6 } }));

@@ -14,6 +14,9 @@ bool isFrameHeader(uchar marker) noexcept
 	return marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
 }
 
+// Precedes a hierarchical JPEG's first frame header, laid out as one, with the whole image's size
+constexpr uchar DhpMarker = 0xDE;
+
 // A frame header is the precision, the height, the width, the component count, then per component its id, sampling factors and
 // quantization table. Requires 5 bytes.
 QSize storedFrameSize(QByteArrayView frame) noexcept
@@ -182,7 +185,8 @@ std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg)
 {
 	std::optional<JpegTraits> traits;
 	uchar frameMarker = 0;
-	// DRI and DHT may precede the frame header
+	// DHP, DRI and DHT may precede the frame header
+	std::optional<QSize> hierarchicalSize;
 	int restartInterval = 0;
 	HuffmanTablesSeen huffmanTables;
 	const JpegWalk walk = forEachJpegSegment(jpeg, [&](uchar marker, QByteArrayView payload) {
@@ -192,7 +196,13 @@ std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg)
 			traits = frameTraits(marker, payload);
 			return traits.has_value();
 		}
-		if (marker == 0xDD && payload.size() >= 2) // DRI
+		if (marker == DhpMarker && !traits)
+		{
+			if (payload.size() < 5)
+				return false;
+			hierarchicalSize = storedFrameSize(payload);
+		}
+		else if (marker == 0xDD && payload.size() >= 2) // DRI
 			restartInterval = qFromBigEndian<uint16_t>(payload.data());
 		else if (marker == 0xC4) // DHT
 			huffmanTables.add(payload);
@@ -201,12 +211,17 @@ std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg)
 	if (walk.end != JpegWalkEnd::Scan || !traits)
 		return std::nullopt;
 
+	if (hierarchicalSize)
+	{
+		traits->hierarchical = true;
+		traits->storedSize = *hierarchicalSize;
+	}
 	traits->restartInterval = restartInterval;
-	// Only 8-bit SOF0 and SOF1 frames are compared:
+	// Only the 8-bit SOF0 and SOF1 frames of non-hierarchical images are compared:
 	// - the standard's tables and their symbol counts are for 8-bit samples: 12-bit ones code more symbols;
 	// - progressive and hierarchical images define tables after the first scan;
 	// - lossless and arithmetic-coded images have no tables of the standard's kind.
-	if ((frameMarker == 0xC0 || frameMarker == 0xC1) && traits->precision == 8)
+	if ((frameMarker == 0xC0 || frameMarker == 0xC1) && traits->precision == 8 && !traits->hierarchical)
 		traits->huffmanTables = huffmanTables.kind();
 	return traits;
 }
@@ -220,7 +235,7 @@ JpegUprightSizeRead JpegUprightSizeReader::read(QByteArrayView data) noexcept
 			if (const std::optional<ExifMetadata> exif = readExifApp1(payload))
 				_orientation = exif->orientation;
 		}
-		else if (isFrameHeader(marker))
+		else if (isFrameHeader(marker) || marker == DhpMarker) // DHP, when present, comes first
 		{
 			if (payload.size() >= 5)
 				stored = storedFrameSize(payload);
