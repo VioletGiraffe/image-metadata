@@ -202,9 +202,11 @@ std::optional<JpegTraits> readJpegTraits(QByteArrayView jpeg)
 		return std::nullopt;
 
 	traits->restartInterval = restartInterval;
-	// SOF0 and SOF1 only: progressive and hierarchical images define tables after the first scan, lossless and arithmetic ones have no
-	// tables of the standard's kind
-	if (frameMarker == 0xC0 || frameMarker == 0xC1)
+	// Only 8-bit SOF0 and SOF1 frames are compared:
+	// - the standard's tables and their symbol counts are for 8-bit samples: 12-bit ones code more symbols;
+	// - progressive and hierarchical images define tables after the first scan;
+	// - lossless and arithmetic-coded images have no tables of the standard's kind.
+	if ((frameMarker == 0xC0 || frameMarker == 0xC1) && traits->precision == 8)
 		traits->huffmanTables = huffmanTables.kind();
 	return traits;
 }

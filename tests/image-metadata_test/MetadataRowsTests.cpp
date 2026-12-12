@@ -130,7 +130,7 @@ TEST_CASE("exifGroups: one group per directory holding entries; the rows by tag;
 	ExifTags tags;
 	tags.entries = {
 		{ ExifDirectory::Exif, 0xA434, 7, 1, QByteArray{ "\x05", 1 } },
-		{ ExifDirectory::Exif, 0x927C, 7, 4, QByteArray{ "\x01\x02\x03\x04", 4 } }, // MakerNote, listed before the lower tag
+		{ ExifDirectory::Exif, 0x927C, 7, 4, QByteArray{ "\x01\x02\x03\x04", 4 } }, // MakerNote, listed after a higher tag
 		{ ExifDirectory::Ifd0, 0xFFFE, 7, 1, QByteArray{ "\x06", 1 } },
 	};
 

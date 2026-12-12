@@ -168,7 +168,7 @@ TEST_CASE("readJpegTraits: the Huffman tables before the first scan compared wit
 		CHECK(tablesOf(baseline + huffmanSegment({ ac })) == Optimized);
 	}
 
-	SECTION("not probed for other frames, or tables that do not parse")
+	SECTION("not probed for other frames, 12-bit ones, or tables that do not parse")
 	{
 		for (const uint8_t marker : std::initializer_list<uint8_t>{ 0xC2, 0xC3, 0xC5, 0xC9 })
 		{
@@ -176,6 +176,7 @@ TEST_CASE("readJpegTraits: the Huffman tables before the first scan compared wit
 			CAPTURE(markerCode);
 			CHECK(tablesOf(frameSegment(marker, FrameSize, Yuv420) + huffmanSegment({ StandardDcTable })) == NotProbed);
 		}
+		CHECK(tablesOf(frameSegment(0xC1, FrameSize, Yuv420, 12) + huffmanSegment({ CustomDcTable })) == NotProbed); // 12-bit
 
 		CHECK(tablesOf(baseline + segment(0xC4, huffmanSegment({ StandardDcTable }).sliced(4).chopped(1))) == NotProbed); // a symbol short
 		CHECK(tablesOf(baseline + segment(0xC4, QByteArray(10, '\0'))) == NotProbed);                                    // counts cut short

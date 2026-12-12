@@ -86,7 +86,7 @@ enum class JpegChromaSubsampling : uint8_t { Gray, Chroma444, Chroma422, Chroma4
 // How the Huffman tables a JPEG defines before its first scan were made
 enum class JpegHuffmanTables : uint8_t
 {
-	NotProbed, // a frame other than SOF0 or SOF1, or a DHT segment that does not parse
+	NotProbed, // a frame other than an 8-bit SOF0 or SOF1, or a DHT segment that does not parse
 	None,      // no DHT segment: decoders assume the standard tables
 	Standard,  // every table is one of the JPEG standard's example tables (Annex K.3): not optimized
 	Optimized, // a table lists fewer symbols than its standard counterpart: most likely built from this image's statistics
