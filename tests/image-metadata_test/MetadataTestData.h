@@ -9,6 +9,7 @@
 #include <QByteArray>
 #include <QFile>
 #include <QLatin1String>
+#include <QSize>
 #include <QString>
 #include <QtEndian>
 
@@ -172,6 +173,73 @@ struct TestEntry
 [[nodiscard]] inline QByteArray exifPayload(const QByteArray& tiff)
 {
 	return QByteArray{ "Exif\0\0", 6 } + tiff;
+}
+
+// IFD0 at offset 8
+[[nodiscard]] inline QByteArray tiffHeader(ByteOrder order)
+{
+	return (order == ByteOrder::Little ? "II" : "MM") + bytesOf<uint16_t>(42, order) + bytesOf<uint32_t>(8, order);
+}
+
+[[nodiscard]] inline uint32_t ifdSize(size_t entryCount)
+{
+	return static_cast<uint32_t>(2 + 12 * entryCount + 4);
+}
+
+// An IFD to place at ifdOffset: the entries, the next IFD's offset, then the values that do not fit their entry
+[[nodiscard]] inline QByteArray ifdAt(ByteOrder order, uint32_t ifdOffset, const std::vector<TestEntry>& entries, uint32_t next = 0)
+{
+	QByteArray ifd = bytesOf(static_cast<uint16_t>(entries.size()), order), values;
+	for (const TestEntry& entry : entries)
+	{
+		ifd += bytesOf(entry.tag, order) + bytesOf(entry.type, order) + bytesOf(entry.count, order);
+		if (entry.value.size() <= 4)
+		{
+			ifd += entry.value.leftJustified(4, '\0');
+		}
+		else
+		{
+			ifd += bytesOf(static_cast<uint32_t>(ifdOffset + ifdSize(entries.size()) + values.size()), order);
+			values += entry.value;
+		}
+	}
+	return ifd + bytesOf(next, order) + values;
+}
+
+[[nodiscard]] inline TestEntry shortEntry(uint16_t tag, uint16_t value, ByteOrder order)
+{
+	return { tag, ShortType, 1, bytesOf(value, order) };
+}
+
+[[nodiscard]] inline TestEntry longEntry(uint16_t tag, uint32_t value, ByteOrder order)
+{
+	return { tag, LongType, 1, bytesOf(value, order) };
+}
+
+// The entries of a reduced-resolution IFD that stores an 8-bit YCbCr JPEG of size as one strip of length bytes at offset
+[[nodiscard]] inline std::vector<TestEntry> jpegPreviewEntries(ByteOrder order, QSize size, uint32_t offset, uint32_t length)
+{
+	const QByteArray eight = bytesOf<uint16_t>(8, order);
+	return {
+		longEntry(0x00FE, 1, order), // NewSubfileType: reduced resolution
+		longEntry(0x0100, static_cast<uint32_t>(size.width()), order),
+		longEntry(0x0101, static_cast<uint32_t>(size.height()), order),
+		{ 0x0102, ShortType, 3, eight + eight + eight }, // BitsPerSample
+		shortEntry(0x0103, 7, order),                    // Compression: JPEG
+		shortEntry(0x0106, 6, order),                    // PhotometricInterpretation: YCbCr
+		longEntry(0x0111, offset, order),                // StripOffsets
+		shortEntry(0x0115, 3, order),                    // SamplesPerPixel
+		longEntry(0x0117, length, order),                // StripByteCounts
+	};
+}
+
+// IFD0 states orientation and points to a SubIFD that holds jpeg as a preview of size; the file has no image of its own
+[[nodiscard]] inline QByteArray tiffWithJpegPreview(ByteOrder order, uint16_t orientation, const QByteArray& jpeg, QSize size)
+{
+	const uint32_t subIfd = 8 + ifdSize(2);
+	const uint32_t jpegOffset = subIfd + static_cast<uint32_t>(ifdAt(order, subIfd, jpegPreviewEntries(order, size, 0, 0)).size());
+	return tiffHeader(order) + ifdAt(order, 8, { shortEntry(OrientationTag, orientation, order), longEntry(0x014A, subIfd, order) })
+		+ ifdAt(order, subIfd, jpegPreviewEntries(order, size, jpegOffset, static_cast<uint32_t>(jpeg.size()))) + jpeg;
 }
 
 // With the terminating NUL

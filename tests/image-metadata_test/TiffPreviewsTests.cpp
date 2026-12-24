@@ -1,0 +1,216 @@
+#include "TiffPreviews.h"
+#include "MetadataTestData.h"
+
+#include "3rdparty/catch2/catch.hpp"
+
+#include <QByteArray>
+#include <QImageIOHandler>
+#include <QSize>
+
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <vector>
+
+using namespace ImageMetadata;
+
+namespace {
+
+constexpr uint16_t NewSubfileTypeTag = 0x00FE, ImageWidthTag = 0x0100, BitsPerSampleTag = 0x0102, CompressionTag = 0x0103, PhotometricTag = 0x0106,
+	StripOffsetsTag = 0x0111, SamplesPerPixelTag = 0x0115, StripByteCountsTag = 0x0117, PlanarConfigurationTag = 0x011C, SubIfdsTag = 0x014A,
+	JpegTablesTag = 0x015B, PhotoshopTag = 0x8649;
+
+const QSize PreviewSize{ 640, 480 };
+
+[[nodiscard]] FileRangeReader readerOf(const QByteArray& file)
+{
+	return [file](int64_t offset, qsizetype size) { return offset >= 0 && offset < file.size() ? file.mid(offset, size) : QByteArray{}; };
+}
+
+[[nodiscard]] std::vector<TiffJpegPreview> previewsOf(const QByteArray& file)
+{
+	return findTiffPreviews(readerOf(file)).jpegs;
+}
+
+// entries with tag's entry replaced, or added
+[[nodiscard]] std::vector<TestEntry> withEntry(std::vector<TestEntry> entries, const TestEntry& replacement)
+{
+	std::erase_if(entries, [&](const TestEntry& entry) { return entry.tag == replacement.tag; });
+	entries.push_back(replacement);
+	return entries;
+}
+
+[[nodiscard]] std::vector<TestEntry> withoutEntry(std::vector<TestEntry> entries, uint16_t tag)
+{
+	std::erase_if(entries, [&](const TestEntry& entry) { return entry.tag == tag; });
+	return entries;
+}
+
+// IFD0 points to one SubIFD holding subIfdEntries
+[[nodiscard]] QByteArray tiffWithSubIfd(ByteOrder order, const std::vector<TestEntry>& subIfdEntries)
+{
+	const uint32_t subIfd = 8 + ifdSize(1);
+	return tiffHeader(order) + ifdAt(order, 8, { longEntry(SubIfdsTag, subIfd, order) }) + ifdAt(order, subIfd, subIfdEntries);
+}
+
+// A Photoshop image resource, with a name of nameSize characters
+[[nodiscard]] QByteArray photoshopResource(uint16_t id, const QByteArray& data, int nameSize = 0)
+{
+	QByteArray name = static_cast<char>(nameSize) + QByteArray(nameSize, 'n');
+	if (name.size() % 2 != 0)
+		name += '\0';
+	return "8BIM" + bytesOf(id, ByteOrder::Big) + name + bytesOf(static_cast<uint32_t>(data.size()), ByteOrder::Big) + data
+		+ QByteArray(data.size() % 2, '\0');
+}
+
+// Resource 1036's data: its 28-byte header, then the JPEG
+[[nodiscard]] QByteArray photoshopThumbnail(uint32_t format, QSize size, const QByteArray& jpeg)
+{
+	const auto be = [](uint32_t value) { return bytesOf(value, ByteOrder::Big); };
+	return be(format) + be(static_cast<uint32_t>(size.width())) + be(static_cast<uint32_t>(size.height())) + be(static_cast<uint32_t>(size.width() * 3))
+		+ be(static_cast<uint32_t>(size.width() * size.height() * 3)) + be(static_cast<uint32_t>(jpeg.size())) + bytesOf<uint16_t>(24, ByteOrder::Big)
+		+ bytesOf<uint16_t>(1, ByteOrder::Big) + jpeg;
+}
+
+// IFD0 holds resources as its Photoshop image resources
+[[nodiscard]] QByteArray tiffWithPhotoshopResources(ByteOrder order, const QByteArray& resources)
+{
+	return tiffHeader(order) + ifdAt(order, 8, { { PhotoshopTag, ByteType, static_cast<uint32_t>(resources.size()), resources } });
+}
+
+} // namespace
+
+TEST_CASE("findTiffPreviews: reduced-resolution JPEG strips in a SubIFD and in the IFD chain", "[tiffpreviews]")
+{
+	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
+	const QByteArray jpegTables = Soi + segment(0xDB, QByteArray(65, '\1')) + QByteArray{ "\xFF\xD9" };
+	const QSize chainedSize{ 320, 240 };
+
+	// IFD0, its SubIFD, a chained reduced-resolution IFD with JPEGTables, then the second page, which no preview comes from
+	const auto subEntries = [&](uint32_t offset) { return jpegPreviewEntries(order, PreviewSize, offset, 1000); };
+	const auto chainedEntries = [&](uint32_t offset) {
+		return withEntry(jpegPreviewEntries(order, chainedSize, offset, 500), { JpegTablesTag, UndefinedType, static_cast<uint32_t>(jpegTables.size()), jpegTables });
+	};
+	const auto pageEntries = [&](uint32_t offset) { return withEntry(jpegPreviewEntries(order, PreviewSize, offset, 300), longEntry(NewSubfileTypeTag, 2, order)); };
+
+	const uint32_t subIfd = 8 + ifdSize(2);
+	const uint32_t chainedIfd = subIfd + static_cast<uint32_t>(ifdAt(order, 0, subEntries(0)).size());
+	const uint32_t pageIfd = chainedIfd + static_cast<uint32_t>(ifdAt(order, 0, chainedEntries(0)).size());
+	const uint32_t data = pageIfd + static_cast<uint32_t>(ifdAt(order, 0, pageEntries(0)).size());
+	const QByteArray tiff = tiffHeader(order)
+		+ ifdAt(order, 8, { shortEntry(OrientationTag, 6, order), longEntry(SubIfdsTag, subIfd, order) }, chainedIfd)
+		+ ifdAt(order, subIfd, subEntries(data)) + ifdAt(order, chainedIfd, chainedEntries(data + 1000), pageIfd)
+		+ ifdAt(order, pageIfd, pageEntries(data + 1500)) + QByteArray(1800, 'j');
+
+	const TiffPreviews previews = findTiffPreviews(readerOf(tiff));
+	CHECK(previews.orientation == QImageIOHandler::TransformationRotate90);
+	REQUIRE(previews.jpegs.size() == 2);
+	CHECK(previews.jpegs[0].size == PreviewSize);
+	CHECK(previews.jpegs[0].offset == data);
+	CHECK(previews.jpegs[0].length == 1000);
+	CHECK(previews.jpegs[0].jpegTables.isEmpty());
+	CHECK(previews.jpegs[1].size == chainedSize);
+	CHECK(previews.jpegs[1].offset == data + 1000);
+	CHECK(previews.jpegs[1].length == 500);
+	CHECK(previews.jpegs[1].jpegTables == jpegTables);
+}
+
+TEST_CASE("findTiffPreviews: only a reduced-resolution image in one 8-bit YCbCr or gray JPEG strip is a preview", "[tiffpreviews]")
+{
+	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
+	const std::vector<TestEntry> valid = jpegPreviewEntries(order, PreviewSize, 4000, 1000);
+	const auto shorts = [&](std::initializer_list<uint16_t> values) {
+		QByteArray bytes;
+		for (const uint16_t value : values)
+			bytes += bytesOf(value, order);
+		return bytes;
+	};
+	const auto previewCount = [&](const std::vector<TestEntry>& subIfdEntries) { return previewsOf(tiffWithSubIfd(order, subIfdEntries)).size(); };
+
+	REQUIRE(previewCount(valid) == 1);
+	// The older SubfileType marks a reduced-resolution image with 2
+	CHECK(previewCount(withEntry(withoutEntry(valid, NewSubfileTypeTag), shortEntry(0x00FF, 2, order))) == 1);
+	const std::vector<TestEntry> gray = withEntry(withEntry(withEntry(valid, shortEntry(SamplesPerPixelTag, 1, order)), shortEntry(PhotometricTag, 1, order)),
+		shortEntry(BitsPerSampleTag, 8, order));
+	CHECK(previewCount(gray) == 1);
+
+	CHECK(previewCount(withoutEntry(valid, NewSubfileTypeTag)) == 0);
+	CHECK(previewCount(withEntry(valid, longEntry(NewSubfileTypeTag, 5, order))) == 0); // a reduced-resolution transparency mask
+	CHECK(previewCount(withEntry(valid, shortEntry(CompressionTag, 8, order))) == 0);   // deflate
+	CHECK(previewCount(withEntry(valid, shortEntry(PhotometricTag, 2, order))) == 0);   // RGB
+	CHECK(previewCount(withEntry(valid, shortEntry(PlanarConfigurationTag, 2, order))) == 0);
+	CHECK(previewCount(withEntry(valid, { BitsPerSampleTag, ShortType, 3, shorts({ 16, 16, 16 }) })) == 0);
+	CHECK(previewCount(withEntry(valid, { BitsPerSampleTag, ShortType, 1, shorts({ 8 }) })) == 0); // fewer than the samples
+	CHECK(previewCount(withoutEntry(valid, BitsPerSampleTag)) == 0);
+	CHECK(previewCount(withoutEntry(valid, ImageWidthTag)) == 0);
+	CHECK(previewCount(withoutEntry(valid, StripOffsetsTag)) == 0);
+	CHECK(previewCount(withEntry(valid, longEntry(StripByteCountsTag, 0, order))) == 0);
+	// Two strips are two JPEGs
+	const QByteArray twoLongs = bytesOf<uint32_t>(4000, order) + bytesOf<uint32_t>(4500, order);
+	CHECK(previewCount(withEntry(withEntry(valid, { StripOffsetsTag, LongType, 2, twoLongs }), { StripByteCountsTag, LongType, 2, twoLongs })) == 0);
+}
+
+TEST_CASE("findTiffPreviews: the thumbnail of the Photoshop image resources", "[tiffpreviews]")
+{
+	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
+	const QByteArray jpeg = jpegFile({});
+	const QSize size{ 256, 171 };
+	// An odd-sized resource with a name precedes the thumbnail: both are padded to an even size
+	const QByteArray before = photoshopResource(1005, QByteArray(15, 'r'), 4);
+	const QByteArray tiff = tiffWithPhotoshopResources(order, before + photoshopResource(1036, photoshopThumbnail(1, size, jpeg)));
+
+	const std::vector<TiffJpegPreview> previews = previewsOf(tiff);
+	REQUIRE(previews.size() == 1);
+	CHECK(previews[0].size == size);
+	CHECK(previews[0].length == jpeg.size());
+	CHECK(previews[0].jpegTables.isEmpty());
+	REQUIRE(previews[0].offset + previews[0].length <= tiff.size());
+	CHECK(tiff.mid(previews[0].offset, previews[0].length) == jpeg);
+
+	// Format 0 is raw RGB; resource 1033 holds Photoshop 4's thumbnail, in BGR order
+	CHECK(previewsOf(tiffWithPhotoshopResources(order, photoshopResource(1036, photoshopThumbnail(0, size, jpeg)))).empty());
+	CHECK(previewsOf(tiffWithPhotoshopResources(order, photoshopResource(1033, photoshopThumbnail(1, size, jpeg)))).empty());
+	CHECK(previewsOf(tiffWithPhotoshopResources(order, before)).empty());
+	CHECK(previewsOf(tiffWithPhotoshopResources(order, QByteArray(40, 'x'))).empty());
+	// The resource's stated size reaches past the field
+	const QByteArray thumbnail = photoshopResource(1036, photoshopThumbnail(1, size, jpeg));
+	CHECK(previewsOf(tiffWithPhotoshopResources(order, thumbnail.first(thumbnail.size() - 4))).empty());
+}
+
+TEST_CASE("findTiffPreviews: files without a readable TIFF structure have no previews", "[tiffpreviews]")
+{
+	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
+	const QByteArray tiff = tiffWithSubIfd(order, jpegPreviewEntries(order, PreviewSize, 4000, 1000));
+	REQUIRE(previewsOf(tiff).size() == 1);
+
+	CHECK(previewsOf({}).empty());
+	CHECK(previewsOf(jpegFile({})).empty());
+	CHECK(previewsOf(tiff.first(7)).empty());
+	// BigTIFF's version is 43
+	CHECK(previewsOf(tiff.first(2) + bytesOf<uint16_t>(43, order) + tiff.sliced(4)).empty());
+	// IFD0 lies past the end of the file; the SubIFD's BitsPerSample values are cut short
+	CHECK(previewsOf(tiff.first(4) + bytesOf<uint32_t>(100000, order) + tiff.sliced(8)).empty());
+	CHECK(previewsOf(tiff.first(tiff.size() - 3)).empty());
+
+	// A chain of reduced-resolution IFDs that loops back to itself ends
+	const uint32_t loopedIfd = 8 + ifdSize(0);
+	const QByteArray looped = tiffHeader(order) + ifdAt(order, 8, {}, loopedIfd)
+		+ ifdAt(order, loopedIfd, jpegPreviewEntries(order, PreviewSize, 4000, 1000), loopedIfd);
+	const size_t loopedCount = previewsOf(looped).size();
+	CHECK(loopedCount >= 1);
+	CHECK(loopedCount <= 64);
+}
+
+TEST_CASE("jpegWithTables: a TIFF's JPEGTables go after the strip's SOI", "[tiffpreviews]")
+{
+	const QByteArray quantization = segment(0xDB, QByteArray(65, '\1')), huffman = segment(0xC4, QByteArray(20, '\2'));
+	const QByteArray strip = jpegFile(segment(0xC0, QByteArray(15, '\3')));
+	const QByteArray whole = Soi + quantization + huffman + strip.sliced(2);
+
+	CHECK(jpegWithTables(Soi + quantization + huffman + QByteArray{ "\xFF\xD9" }, strip) == whole);
+	// The EOI may be missing
+	CHECK(jpegWithTables(Soi + quantization + huffman, strip) == whole);
+	CHECK(jpegWithTables({}, strip) == strip);
+	CHECK(jpegWithTables(quantization, strip) == strip);
+	CHECK(jpegWithTables(Soi + quantization, strip.sliced(2)) == strip.sliced(2));
+}
