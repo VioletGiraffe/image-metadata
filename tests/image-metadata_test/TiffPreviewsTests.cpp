@@ -1,11 +1,14 @@
 #include "TiffPreviews.h"
 #include "MetadataTestData.h"
+#include "compiler/compiler_warnings_control.h"
 
+DISABLE_COMPILER_WARNINGS
 #include "3rdparty/catch2/catch.hpp"
 
 #include <QByteArray>
 #include <QImageIOHandler>
 #include <QSize>
+RESTORE_COMPILER_WARNINGS
 
 #include <cstddef>
 #include <cstdint>

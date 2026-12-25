@@ -3,7 +3,9 @@
 // Builders for JPEG segments, TIFF structures and PNG chunks, lookups in what the parsers return, and the sample files
 
 #include "Exif.h"
+#include "compiler/compiler_warnings_control.h"
 
+DISABLE_COMPILER_WARNINGS
 #include "3rdparty/catch2/catch.hpp"
 
 #include <QByteArray>
@@ -12,6 +14,7 @@
 #include <QSize>
 #include <QString>
 #include <QtEndian>
+RESTORE_COMPILER_WARNINGS
 
 #include <algorithm>
 #include <cstdint>

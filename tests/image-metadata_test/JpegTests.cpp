@@ -1,11 +1,14 @@
 #include "Jpeg.h"
 #include "MetadataTestData.h"
+#include "compiler/compiler_warnings_control.h"
 
+DISABLE_COMPILER_WARNINGS
 #include "3rdparty/catch2/catch.hpp"
 
 #include <QByteArray>
 #include <QSize>
 #include <QString>
+RESTORE_COMPILER_WARNINGS
 
 #include <algorithm>
 #include <cstdint>
