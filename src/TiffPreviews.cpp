@@ -27,7 +27,7 @@ constexpr int MaxChainedIfds = 16;
 constexpr uint32_t MaxJpegTablesSize = 64 * 1024;
 constexpr int MaxPhotoshopResources = 1024;
 
-constexpr uint32_t MaxJpegSide = 65535;
+constexpr uint32_t MaxPreviewSide = 65535; // a JPEG's limit
 constexpr QByteArrayView Soi{ "\xFF\xD8", 2 }, Eoi{ "\xFF\xD9", 2 };
 
 struct Field
@@ -146,20 +146,22 @@ bool isReducedResolution(const TiffFile& tiff, const Ifd& ifd)
 }
 
 // ifd's image when it is a preview findTiffPreviews() hands out
-std::optional<TiffJpegPreview> reducedResolutionJpeg(const TiffFile& tiff, const Ifd& ifd)
+std::optional<TiffPreview> reducedResolutionPreview(const TiffFile& tiff, const Ifd& ifd)
 {
 	constexpr uint32_t TransparencyMask = 4; // NewSubfileType's bit 2
-	constexpr uint32_t JpegCompression = 7, GrayPhotometric = 1, YCbCrPhotometric = 6, ChunkyPlanes = 1;
+	constexpr uint32_t NoCompression = 1, JpegCompression = 7, GrayPhotometric = 1, RgbPhotometric = 2, YCbCrPhotometric = 6, ChunkyPlanes = 1;
 	const auto value = [&](uint16_t tag) { return tiff.value(ifd, tag); };
 
-	if (!isReducedResolution(tiff, ifd) || (value(NewSubfileTypeTag).value_or(0) & TransparencyMask) != 0 || value(CompressionTag) != JpegCompression)
+	const bool jpeg = value(CompressionTag) == JpegCompression;
+	if (!isReducedResolution(tiff, ifd) || (value(NewSubfileTypeTag).value_or(0) & TransparencyMask) != 0 || (!jpeg && value(CompressionTag) != NoCompression))
 		return std::nullopt;
 
-	// Not RGB: a JPEG decoder takes three unmarked components for YCbCr
+	// Not an RGB JPEG: a JPEG decoder takes three unmarked components for YCbCr
 	const uint32_t samples = value(SamplesPerPixelTag).value_or(1);
 	const bool gray = samples == 1 && value(PhotometricTag) == GrayPhotometric;
-	const bool yCbCr = samples == 3 && value(PhotometricTag) == YCbCrPhotometric && value(PlanarConfigurationTag).value_or(ChunkyPlanes) == ChunkyPlanes;
-	if (!gray && !yCbCr)
+	const bool color = samples == 3 && value(PhotometricTag) == (jpeg ? YCbCrPhotometric : RgbPhotometric)
+		&& value(PlanarConfigurationTag).value_or(ChunkyPlanes) == ChunkyPlanes;
+	if (!gray && !color)
 		return std::nullopt;
 
 	const Field* bitsPerSample = ifd.field(BitsPerSampleTag);
@@ -167,7 +169,7 @@ std::optional<TiffJpegPreview> reducedResolutionJpeg(const TiffFile& tiff, const
 	if (bits.size() != samples || std::ranges::any_of(bits, [](uint32_t sampleBits) { return sampleBits != 8; }))
 		return std::nullopt;
 
-	// One strip holds the whole JPEG; several strips, or tiles, are one JPEG each
+	// One strip holds the whole image; of a JPEG-compressed one, several strips, or tiles, are one JPEG each
 	const Field* stripOffsets = ifd.field(StripOffsetsTag);
 	const Field* stripByteCounts = ifd.field(StripByteCountsTag);
 	if (!stripOffsets || !stripByteCounts || stripOffsets->count != 1 || stripByteCounts->count != 1)
@@ -175,10 +177,17 @@ std::optional<TiffJpegPreview> reducedResolutionJpeg(const TiffFile& tiff, const
 
 	const uint32_t width = value(ImageWidthTag).value_or(0), height = value(ImageLengthTag).value_or(0);
 	const std::optional<uint32_t> offset = value(StripOffsetsTag), length = value(StripByteCountsTag);
-	if (width == 0 || height == 0 || width > MaxJpegSide || height > MaxJpegSide || !offset || length.value_or(0) == 0)
+	if (width == 0 || height == 0 || width > MaxPreviewSide || height > MaxPreviewSide || !offset || length.value_or(0) == 0)
 		return std::nullopt;
 
-	TiffJpegPreview preview{ .size = { static_cast<int>(width), static_cast<int>(height) }, .offset = *offset, .length = *length };
+	TiffPreview preview{ .size = { static_cast<int>(width), static_cast<int>(height) }, .offset = *offset, .length = *length };
+	if (!jpeg)
+	{
+		preview.bitmapSamples = static_cast<int>(samples);
+		preview.length = int64_t{ width } * height * samples;
+		return *length >= preview.length ? std::optional{ preview } : std::nullopt;
+	}
+
 	if (const Field* jpegTables = ifd.field(JpegTablesTag))
 	{
 		if ((jpegTables->type != ByteType && jpegTables->type != UndefinedType) || jpegTables->count > MaxJpegTablesSize)
@@ -192,7 +201,7 @@ std::optional<TiffJpegPreview> reducedResolutionJpeg(const TiffFile& tiff, const
 }
 
 // The JPEG thumbnail of the Photoshop image resources that field holds, when they have one
-std::optional<TiffJpegPreview> photoshopThumbnail(const TiffFile& tiff, const Field& field)
+std::optional<TiffPreview> photoshopThumbnail(const TiffFile& tiff, const Field& field)
 {
 	if (field.type != ByteType && field.type != UndefinedType)
 		return std::nullopt;
@@ -230,10 +239,10 @@ std::optional<TiffJpegPreview> photoshopThumbnail(const TiffFile& tiff, const Fi
 
 			const auto read32 = [&](qsizetype offset) { return qFromBigEndian<uint32_t>(thumbnail.data() + offset); };
 			const uint32_t width = read32(4), height = read32(8), jpegSize = read32(20);
-			if (read32(0) != JpegFormat || width == 0 || height == 0 || width > MaxJpegSide || height > MaxJpegSide || jpegSize == 0)
+			if (read32(0) != JpegFormat || width == 0 || height == 0 || width > MaxPreviewSide || height > MaxPreviewSide || jpegSize == 0)
 				return std::nullopt;
 
-			return TiffJpegPreview{ .size = { static_cast<int>(width), static_cast<int>(height) }, .offset = data + ThumbnailHeaderSize,
+			return TiffPreview{ .size = { static_cast<int>(width), static_cast<int>(height) }, .offset = data + ThumbnailHeaderSize,
 				.length = std::min<int64_t>(jpegSize, size - ThumbnailHeaderSize) };
 		}
 		position = data + ((int64_t{ size } + 1) & ~int64_t{ 1 });
@@ -251,9 +260,9 @@ TiffPreviews findTiffPreviews(const FileRangeReader& read)
 		return {};
 
 	TiffPreviews previews{ .orientation = transformationsForExifOrientation(static_cast<uint16_t>(tiff.value(*ifd0, OrientationTag).value_or(1))) };
-	const auto addPreview = [&](std::optional<TiffJpegPreview> preview) {
+	const auto addPreview = [&](std::optional<TiffPreview> preview) {
 		if (preview)
-			previews.jpegs.push_back(std::move(*preview));
+			previews.images.push_back(std::move(*preview));
 	};
 
 	if (const Field* subIfds = ifd0->field(SubIfdsTag))
@@ -261,7 +270,7 @@ TiffPreviews findTiffPreviews(const FileRangeReader& read)
 		for (const uint32_t offset : tiff.values(*subIfds, MaxSubIfds))
 		{
 			if (const std::optional<Ifd> ifd = tiff.ifdAt(offset))
-				addPreview(reducedResolutionJpeg(tiff, *ifd));
+				addPreview(reducedResolutionPreview(tiff, *ifd));
 		}
 	}
 
@@ -273,7 +282,7 @@ TiffPreviews findTiffPreviews(const FileRangeReader& read)
 		if (!ifd || !isReducedResolution(tiff, *ifd))
 			break;
 
-		addPreview(reducedResolutionJpeg(tiff, *ifd));
+		addPreview(reducedResolutionPreview(tiff, *ifd));
 		offset = ifd->next;
 	}
 

@@ -30,9 +30,9 @@ const QSize PreviewSize{ 640, 480 };
 	return [file](int64_t offset, qsizetype size) { return offset >= 0 && offset < file.size() ? file.mid(offset, size) : QByteArray{}; };
 }
 
-[[nodiscard]] std::vector<TiffJpegPreview> previewsOf(const QByteArray& file)
+[[nodiscard]] std::vector<TiffPreview> previewsOf(const QByteArray& file)
 {
-	return findTiffPreviews(readerOf(file)).jpegs;
+	return findTiffPreviews(readerOf(file)).images;
 }
 
 // entries with tag's entry replaced, or added
@@ -107,18 +107,19 @@ TEST_CASE("findTiffPreviews: reduced-resolution JPEG strips in a SubIFD and in t
 
 	const TiffPreviews previews = findTiffPreviews(readerOf(tiff));
 	CHECK(previews.orientation == QImageIOHandler::TransformationRotate90);
-	REQUIRE(previews.jpegs.size() == 2);
-	CHECK(previews.jpegs[0].size == PreviewSize);
-	CHECK(previews.jpegs[0].offset == data);
-	CHECK(previews.jpegs[0].length == 1000);
-	CHECK(previews.jpegs[0].jpegTables.isEmpty());
-	CHECK(previews.jpegs[1].size == chainedSize);
-	CHECK(previews.jpegs[1].offset == data + 1000);
-	CHECK(previews.jpegs[1].length == 500);
-	CHECK(previews.jpegs[1].jpegTables == jpegTables);
+	REQUIRE(previews.images.size() == 2);
+	CHECK(previews.images[0].size == PreviewSize);
+	CHECK(previews.images[0].offset == data);
+	CHECK(previews.images[0].length == 1000);
+	CHECK(previews.images[0].bitmapSamples == 0);
+	CHECK(previews.images[0].jpegTables.isEmpty());
+	CHECK(previews.images[1].size == chainedSize);
+	CHECK(previews.images[1].offset == data + 1000);
+	CHECK(previews.images[1].length == 500);
+	CHECK(previews.images[1].jpegTables == jpegTables);
 }
 
-TEST_CASE("findTiffPreviews: only a reduced-resolution image in one 8-bit YCbCr or gray JPEG strip is a preview", "[tiffpreviews]")
+TEST_CASE("findTiffPreviews: a JPEG-compressed image is a preview only when reduced-resolution and in one 8-bit YCbCr or gray strip", "[tiffpreviews]")
 {
 	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
 	const std::vector<TestEntry> valid = jpegPreviewEntries(order, PreviewSize, 4000, 1000);
@@ -153,6 +154,38 @@ TEST_CASE("findTiffPreviews: only a reduced-resolution image in one 8-bit YCbCr 
 	CHECK(previewCount(withEntry(withEntry(valid, { StripOffsetsTag, LongType, 2, twoLongs }), { StripByteCountsTag, LongType, 2, twoLongs })) == 0);
 }
 
+TEST_CASE("findTiffPreviews: a reduced-resolution image in one uncompressed 8-bit RGB or gray strip is a preview", "[tiffpreviews]")
+{
+	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
+	const QSize size{ 160, 107 };
+	const auto bitmapEntries = [&](uint16_t photometric, uint32_t length) {
+		return withEntry(withEntry(jpegPreviewEntries(order, size, 4000, length), shortEntry(CompressionTag, 1, order)), shortEntry(PhotometricTag, photometric, order));
+	};
+	const auto previewsIn = [&](const std::vector<TestEntry>& subIfdEntries) { return previewsOf(tiffWithSubIfd(order, subIfdEntries)); };
+
+	// The strip may be longer than the bitmap
+	for (const uint32_t length : { 160u * 107 * 3, 160u * 107 * 3 + 5 })
+	{
+		const std::vector<TiffPreview> rgb = previewsIn(bitmapEntries(2, length));
+		REQUIRE(rgb.size() == 1);
+		CHECK(rgb[0].size == size);
+		CHECK(rgb[0].offset == 4000);
+		CHECK(rgb[0].length == 160 * 107 * 3);
+		CHECK(rgb[0].bitmapSamples == 3);
+	}
+
+	const std::vector<TiffPreview> gray = previewsIn(withEntry(withEntry(bitmapEntries(1, 160 * 107), shortEntry(SamplesPerPixelTag, 1, order)),
+		shortEntry(BitsPerSampleTag, 8, order)));
+	REQUIRE(gray.size() == 1);
+	CHECK(gray[0].length == 160 * 107);
+	CHECK(gray[0].bitmapSamples == 1);
+
+	CHECK(previewsIn(bitmapEntries(2, 160 * 107 * 3 - 1)).empty());
+	CHECK(previewsIn(bitmapEntries(6, 160 * 107 * 3)).empty()); // YCbCr
+	CHECK(previewsIn(withEntry(bitmapEntries(2, 160 * 107 * 3), shortEntry(PlanarConfigurationTag, 2, order))).empty());
+	CHECK(previewsIn(withEntry(bitmapEntries(2, 160 * 107 * 3), shortEntry(CompressionTag, 5, order))).empty()); // LZW
+}
+
 TEST_CASE("findTiffPreviews: the thumbnail of the Photoshop image resources", "[tiffpreviews]")
 {
 	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
@@ -162,7 +195,7 @@ TEST_CASE("findTiffPreviews: the thumbnail of the Photoshop image resources", "[
 	const QByteArray before = photoshopResource(1005, QByteArray(15, 'r'), 4);
 	const QByteArray tiff = tiffWithPhotoshopResources(order, before + photoshopResource(1036, photoshopThumbnail(1, size, jpeg)));
 
-	const std::vector<TiffJpegPreview> previews = previewsOf(tiff);
+	const std::vector<TiffPreview> previews = previewsOf(tiff);
 	REQUIRE(previews.size() == 1);
 	CHECK(previews[0].size == size);
 	CHECK(previews[0].length == jpeg.size());
