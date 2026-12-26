@@ -10,6 +10,8 @@ RESTORE_COMPILER_WARNINGS
 
 #include <algorithm>
 #include <array>
+#include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <map>
@@ -82,11 +84,21 @@ struct LocatedEntry
 	qsizetype valueSize;
 };
 
-// Calls visit for each entry of the IFD at ifd, then for the entries of the IFDs it leads to. Pointers are followed, not visited.
+// The directories of a TIFF structure already read, by ExifDirectory
+using ReadDirectories = std::bitset<static_cast<size_t>(ExifDirectory::Ifd1) + 1>;
+
+// Calls visit for each entry of the IFD at ifd, and for the entries of an IFD it points to in the pointer's place. Pointers are not visited.
 // Leaves out entries of an unknown type or with a value outside the data; an IFD cut short ends at its last whole entry.
+// Does nothing when directory was read before. A damaged or malicious file can hold thousands of pointers to one directory, and following
+// each of them would multiply the entries: a 64 KB file could cause billions of calls.
 template <typename Visitor>
-void visitIfd(const TiffView& tiff, ExifDirectory directory, qsizetype ifd, const Visitor& visit)
+void visitIfd(const TiffView& tiff, ExifDirectory directory, qsizetype ifd, ReadDirectories& readDirectories, const Visitor& visit)
 {
+	const auto directoryIndex = static_cast<size_t>(directory);
+	if (readDirectories.test(directoryIndex))
+		return;
+	readDirectories.set(directoryIndex);
+
 	const qsizetype size = tiff.bytes.size();
 	if (ifd < 8 || ifd + 2 > size)
 		return;
@@ -102,7 +114,7 @@ void visitIfd(const TiffView& tiff, ExifDirectory directory, qsizetype ifd, cons
 		const uint32_t count = tiff.read32(entry + 4);
 		if (const std::optional<ExifDirectory> pointed = pointedDirectory(directory, tag))
 		{
-			visitIfd(tiff, *pointed, tiff.read32(entry + 8), visit);
+			visitIfd(tiff, *pointed, tiff.read32(entry + 8), readDirectories, visit);
 			continue;
 		}
 
@@ -117,14 +129,15 @@ void visitIfd(const TiffView& tiff, ExifDirectory directory, qsizetype ifd, cons
 	if (directory == ExifDirectory::Ifd0)
 	{
 		if (const std::optional<qsizetype> next = tiff.nextIfdField(ifd))
-			visitIfd(tiff, ExifDirectory::Ifd1, tiff.read32(*next), visit);
+			visitIfd(tiff, ExifDirectory::Ifd1, tiff.read32(*next), readDirectories, visit);
 	}
 }
 
 template <typename Visitor>
 void forEachEntry(const TiffView& tiff, const Visitor& visit)
 {
-	visitIfd(tiff, ExifDirectory::Ifd0, tiff.read32(4), visit);
+	ReadDirectories readDirectories;
+	visitIfd(tiff, ExifDirectory::Ifd0, tiff.read32(4), readDirectories, visit);
 }
 
 // colorSpace: the Exif IFD's ColorSpace; interoperabilityIndexR03: the Interoperability IFD's index starts with "R03"
@@ -239,8 +252,16 @@ ExifTags exifTagsFromTiff(QByteArrayView bytes)
 	if (!tiff)
 		return {};
 
+	// Each value is copied. In a malicious file, every entry can hold the same, largest value.
+	// Not the data's own size: a small file may share a value between a few entries.
+	const qsizetype maxValuesSize = 2 * bytes.size();
+	qsizetype valuesSize = 0;
+
 	ExifTags tags{ .littleEndian = tiff->littleEndian };
 	forEachEntry(*tiff, [&](const LocatedEntry& entry) {
+		if (entry.valueSize > maxValuesSize - valuesSize)
+			return;
+		valuesSize += entry.valueSize;
 		tags.entries.push_back({ entry.directory, entry.tag, entry.type, entry.count, tiff->bytes.sliced(entry.valueOffset, entry.valueSize).toByteArray() });
 	});
 	return tags;

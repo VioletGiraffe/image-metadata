@@ -54,6 +54,7 @@ struct ExifTags
 };
 
 // payload as readExifApp1() takes it; no entries unless it holds EXIF. Leaves out entries with a value outside the payload.
+// Reads each directory once, from the first pointer to it. Leaves out entries whose value would bring all values to more than twice the payload's size.
 [[nodiscard]] ExifTags exifTagsFromApp1(QByteArrayView payload);
 // As exifTagsFromApp1(), for a TIFF structure without the APP1 header: a TIFF file, or a PNG's eXIf chunk
 [[nodiscard]] ExifTags exifTagsFromTiff(QByteArrayView tiff);

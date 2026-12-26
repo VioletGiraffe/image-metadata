@@ -320,6 +320,63 @@ TEST_CASE("exifTagsFromApp1: malformed input keeps the entries it can read", "[e
 	}
 }
 
+TEST_CASE("exifTagsFromTiff: a file cannot multiply the entries or the size of their values", "[exif]")
+{
+	constexpr ByteOrder Order = ByteOrder::Little;
+	constexpr uint16_t ExifPointer = 0x8769, InteroperabilityPointer = 0xA005;
+	struct RawEntry
+	{
+		uint16_t tag, type;
+		uint32_t count, value;
+	};
+	// The IFD without the next-IFD offset
+	const auto ifd = [](const std::vector<RawEntry>& entries) {
+		QByteArray bytes = bytesOf(static_cast<uint16_t>(entries.size()), Order);
+		for (const RawEntry& entry : entries)
+			bytes += bytesOf(entry.tag, Order) + bytesOf(entry.type, Order) + bytesOf(entry.count, Order) + bytesOf(entry.value, Order);
+		return bytes;
+	};
+	const auto tiffWithFirstIfd = [](const QByteArray& ifd0) {
+		return QByteArray{ "II\x2A\0\x08\0\0\0", 8 } + ifd0 + bytesOf<uint32_t>(0, Order);
+	};
+
+	SECTION("many pointers to one directory, which points to itself as another")
+	{
+		constexpr int Pointers = 20;
+		constexpr uint32_t ExifIfd = 8 + 2 + Pointers * 12 + 4;
+		std::vector<RawEntry> exifEntries(Pointers, { InteroperabilityPointer, LongType, 1, ExifIfd });
+		exifEntries.push_back({ 0xA001, ShortType, 1, 2 }); // ColorSpace: Adobe RGB
+		const QByteArray tiff = tiffWithFirstIfd(ifd(std::vector<RawEntry>(Pointers, { ExifPointer, LongType, 1, ExifIfd }))) + ifd(exifEntries);
+
+		// As the Interoperability directory, its pointers are entries
+		const ExifTags tags = exifTagsFromTiff(tiff);
+		REQUIRE(std::ranges::count(tags.entries, ExifDirectory::Exif, &ExifEntry::directory) == 1);
+		REQUIRE(std::ranges::count(tags.entries, ExifDirectory::Interoperability, &ExifEntry::directory) == Pointers + 1);
+		REQUIRE(adobeRgbDeclared(tiff));
+	}
+
+	SECTION("the first of two pointers to different places")
+	{
+		constexpr uint32_t FirstIfd = 8 + 2 + 2 * 12 + 4, SecondIfd = FirstIfd + 2 + 12;
+		const QByteArray tiff = tiffWithFirstIfd(ifd({ { ExifPointer, LongType, 1, FirstIfd }, { ExifPointer, LongType, 1, SecondIfd } }))
+			+ ifd({ { 0xA001, ShortType, 1, 2 } }) + ifd({ { 0xA001, ShortType, 1, 1 } });
+		REQUIRE(exifTagsFromTiff(tiff).entries.size() == 1);
+		REQUIRE(adobeRgbDeclared(tiff));
+	}
+
+	SECTION("many entries with the same large value")
+	{
+		constexpr uint32_t Entries = 100, ValueSize = 10'000, ValueOffset = 8 + 2 + (Entries + 1) * 12 + 4;
+		std::vector<RawEntry> entries(Entries, { MakerNoteTag, UndefinedType, ValueSize, ValueOffset });
+		entries.push_back({ OrientationTag, ShortType, 1, 6 });
+		const QByteArray tiff = tiffWithFirstIfd(ifd(entries)) + QByteArray(ValueSize, 'x');
+
+		const ExifTags tags = exifTagsFromTiff(tiff);
+		REQUIRE(std::ranges::count(tags.entries, MakerNoteTag, &ExifEntry::tag) == 2);
+		REQUIRE(tags.entries.back().tag == OrientationTag); // Small values still fit
+	}
+}
+
 TEST_CASE("exifApp1FromTags: reads back as the same entries without IFD1; each IFD sorted by tag", "[exif]")
 {
 	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
