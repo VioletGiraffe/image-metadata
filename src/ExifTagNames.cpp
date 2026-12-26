@@ -1,20 +1,12 @@
 #include "ExifTagNames.h"
-
-#include <algorithm>
-#include <span>
+#include "container/static_flat_map.hpp"
 
 namespace ImageMetadata {
 
 namespace {
 
-struct TagName
-{
-	uint16_t tag;
-	std::string_view name;
-};
-
-// IFD0, IFD1 and the Exif IFD share the TIFF tag space. Sorted by tag.
-constexpr TagName TiffTags[]{
+// IFD0, IFD1 and the Exif IFD share the TIFF tag space
+constexpr auto TiffTags = make_static_flat_map<uint16_t, std::string_view>({
 	{ 0x00FE, "NewSubfileType" },
 	{ 0x00FF, "SubfileType" },
 	{ 0x0100, "ImageWidth" },
@@ -290,9 +282,9 @@ constexpr TagName TiffTags[]{
 	{ 0xC7A7, "NewRawImageDigest" },
 	{ 0xC7A8, "RawToPreviewGain" },
 	{ 0xC7B5, "DefaultUserCrop" },
-};
+});
 
-constexpr TagName GpsTags[]{
+constexpr auto GpsTags = make_static_flat_map<uint16_t, std::string_view>({
 	{ 0x00, "GPSVersionID" },
 	{ 0x01, "GPSLatitudeRef" },
 	{ 0x02, "GPSLatitude" },
@@ -325,30 +317,24 @@ constexpr TagName GpsTags[]{
 	{ 0x1D, "GPSDateStamp" },
 	{ 0x1E, "GPSDifferential" },
 	{ 0x1F, "GPSHPositioningError" },
-};
+});
 
-constexpr TagName InteroperabilityTags[]{
+constexpr auto InteroperabilityTags = make_static_flat_map<uint16_t, std::string_view>({
 	{ 0x0001, "InteroperabilityIndex" },
 	{ 0x0002, "InteroperabilityVersion" },
 	{ 0x1000, "RelatedImageFileFormat" },
 	{ 0x1001, "RelatedImageWidth" },
 	{ 0x1002, "RelatedImageLength" },
-};
-
-static_assert(std::ranges::is_sorted(TiffTags, std::ranges::less{}, &TagName::tag));
-static_assert(std::ranges::is_sorted(GpsTags, std::ranges::less{}, &TagName::tag));
-static_assert(std::ranges::is_sorted(InteroperabilityTags, std::ranges::less{}, &TagName::tag));
+});
 
 } // namespace
 
 std::string_view exifTagName(ExifDirectory directory, uint16_t tag) noexcept
 {
-	using Names = std::span<const TagName>;
-	const Names names = directory == ExifDirectory::Gps ? Names{ GpsTags }
-		: directory == ExifDirectory::Interoperability  ? Names{ InteroperabilityTags }
-		                                                : Names{ TiffTags };
-	const auto found = std::ranges::lower_bound(names, tag, {}, &TagName::tag);
-	return found != names.end() && found->tag == tag ? found->name : std::string_view{};
+	const std::string_view* const name = directory == ExifDirectory::Gps ? GpsTags.find_value(tag)
+		: directory == ExifDirectory::Interoperability                   ? InteroperabilityTags.find_value(tag)
+		                                                                 : TiffTags.find_value(tag);
+	return name ? *name : std::string_view{};
 }
 
 } // namespace ImageMetadata
