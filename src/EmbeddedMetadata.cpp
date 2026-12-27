@@ -2,6 +2,7 @@
 #include "ExifValues.h"
 #include "Jpeg.h"
 #include "TiffPreviews.h"
+#include "TiffStructure.h"
 
 DISABLE_COMPILER_WARNINGS
 #include <QtEndian>
@@ -25,7 +26,7 @@ namespace {
 
 constexpr QByteArrayView ExifHeader{ "Exif\0\0", 6 };
 constexpr QByteArrayView PngSignature{ "\x89PNG\r\n\x1A\n", 8 };
-constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricInterpretationTag = 0x0106, SamplesPerPixelTag = 0x0115, InkSetTag = 0x014C,
+constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricInterpretationTag = 0x0106, OrientationTag = 0x0112, SamplesPerPixelTag = 0x0115, InkSetTag = 0x014C,
 	ExtraSamplesTag = 0x0152, SampleFormatTag = 0x0153, InterColorProfileTag = 0x8773;
 
 // A PNG's eXIf or a WebP's EXIF chunk: a TIFF structure, after APP1's header when the writer added one
@@ -89,6 +90,11 @@ EmbeddedMetadata readJpeg(QByteArrayView jpeg)
 		metadata.channels = jpegChannels(*traits);
 	}
 	return metadata;
+}
+
+bool isWebP(QByteArrayView file)
+{
+	return file.size() >= 12 && file.startsWith("RIFF") && file.sliced(8, 4) == "WEBP";
 }
 
 // IFD0's integers for tag: absent without the entry, empty when the entry holds no integers
@@ -435,13 +441,31 @@ EmbeddedMetadata readEmbeddedMetadata(QByteArrayView file)
 		return readTiff(file);
 	if (file.startsWith(PngSignature))
 		return readPng(file);
-	if (file.size() >= 12 && file.startsWith("RIFF") && file.sliced(8, 4) == "WEBP")
+	if (isWebP(file))
 		return readWebP(file);
 	if (file.startsWith("GIF87a") || file.startsWith("GIF89a"))
 		return readGif(file);
 	if (file.startsWith("BM"))
 		return readBmp(file);
 	return {};
+}
+
+std::optional<QImageIOHandler::Transformations> pngOrWebPOrientation(QByteArrayView file)
+{
+	QByteArrayView exif;
+	const auto takeExif = [&exif](QByteArrayView type, QByteArrayView data) {
+		if (type == "eXIf" || type == "EXIF") // a PNG's chunk or a WebP's
+			exif = data;
+	};
+	if (file.startsWith(PngSignature))
+		forEachPngChunk(file, takeExif);
+	else if (isWebP(file))
+		forEachRiffChunk(file.sliced(12), takeExif);
+	else
+		return std::nullopt;
+
+	const std::vector<int64_t> orientation = ifd0Integers(exifTagsFromChunk(exif), OrientationTag).value_or(std::vector<int64_t>{});
+	return transformationsForExifOrientation(orientation.size() == 1 ? static_cast<uint16_t>(orientation.front()) : uint16_t{ 1 });
 }
 
 int pngFrameCount(QByteArrayView png)

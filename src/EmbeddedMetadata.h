@@ -6,6 +6,7 @@
 DISABLE_COMPILER_WARNINGS
 #include <QByteArray>
 #include <QByteArrayView>
+#include <QImageIOHandler>
 RESTORE_COMPILER_WARNINGS
 
 #include <cstdint>
@@ -64,6 +65,9 @@ struct EmbeddedMetadata
 
 // A JPEG's, a TIFF's, a PNG's, a WebP's, a GIF's or a BMP's, by content; empty for any other file
 [[nodiscard]] EmbeddedMetadata readEmbeddedMetadata(QByteArrayView file);
+// The orientation a PNG or a WebP states in its EXIF, which Qt's image reader ignores; none when it states none. Empty for any other file.
+// file may be cut short: EXIF past its end is not found. A WebP stores it after the image.
+[[nodiscard]] std::optional<QImageIOHandler::Transformations> pngOrWebPOrientation(QByteArrayView file);
 // The frames an animated PNG states; 1 for any other PNG, 0 for any other file
 [[nodiscard]] int pngFrameCount(QByteArrayView png);
 

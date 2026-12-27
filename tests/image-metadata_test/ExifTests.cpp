@@ -714,6 +714,19 @@ TEST_CASE("readEmbeddedMetadata WebP: EXIF with or without APP1's header and ICC
 	}
 }
 
+TEST_CASE("pngOrWebPOrientation: from the EXIF; none without one; empty for another file", "[exif]")
+{
+	const QByteArray turned = exifTiff(ByteOrder::Big, { { OrientationTag, 6 } });
+	const auto png = [](const QByteArray& chunks) {
+		return QByteArray{ "\x89PNG\r\n\x1A\n", 8 } + pngChunk("IHDR", QByteArray(13, '\0')) + chunks + pngChunk("IDAT", "x") + pngChunk("IEND", {});
+	};
+	CHECK(pngOrWebPOrientation(png(pngChunk("eXIf", turned))) == QImageIOHandler::TransformationRotate90);
+	CHECK(pngOrWebPOrientation(png({})) == QImageIOHandler::TransformationNone);
+	CHECK(pngOrWebPOrientation(webp(webpChunk("VP8 ", "data") + webpChunk("EXIF", exifPayload(turned)))) == QImageIOHandler::TransformationRotate90);
+	CHECK(pngOrWebPOrientation(webp(webpChunk("VP8 ", "data"))) == QImageIOHandler::TransformationNone);
+	CHECK_FALSE(pngOrWebPOrientation(jpegFile(exifSegment(turned))));
+}
+
 TEST_CASE("readEmbeddedMetadata bit depth: a JPEG's frame precision; a PNG's IHDR; WebP 8 bits", "[exif]")
 {
 	// SOF1: 12 bits, 16x16, one component sampled 1x1
