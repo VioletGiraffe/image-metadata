@@ -14,6 +14,7 @@ RESTORE_COMPILER_WARNINGS
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -41,8 +42,8 @@ constexpr uint16_t RationalType = 5;
 constexpr uint16_t SignedRationalType = 10;
 
 constexpr QByteArrayView ExifHeader{ "Exif\0\0", 6 };
-// An APP1 segment's length field counts its own two bytes and holds at most 65535
-constexpr qsizetype MaxApp1PayloadSize = 65533;
+constexpr QByteArrayView PngSignature{ "\x89PNG\r\n\x1A\n", 8 };
+constexpr qsizetype PngIhdrEnd = 8 + 4 + 4 + 13 + 4; // the signature, then IHDR's length, type, data and CRC: always the first chunk
 
 // The sub-IFD a pointer entry of directory leads to; empty when tag is not one of directory's pointers
 std::optional<ExifDirectory> pointedDirectory(ExifDirectory directory, uint16_t tag) noexcept
@@ -218,15 +219,15 @@ ExifMetadata metadataFromExifTiff(QByteArrayView bytes) noexcept
 	return metadata;
 }
 
-// payload as findExifApp1() returns it, edited as jpegExifApp1ForOutput() describes
-QByteArray patchedExifApp1(QByteArrayView payload, QSize uprightOutputSize)
+// A JPEG's EXIF edited as jpegExifTiffForOutput() describes
+QByteArray patchedExifTiff(QByteArrayView exifTiff, QSize uprightOutputSize)
 {
-	const std::optional<TiffView> tiff = tiffView(payload.sliced(ExifHeader.size()));
+	const std::optional<TiffView> tiff = tiffView(exifTiff);
 	if (!tiff)
 		return {};
 
-	QByteArray patched = payload.toByteArray();
-	char* const patchedTiff = patched.data() + ExifHeader.size();
+	QByteArray patched = exifTiff.toByteArray();
+	char* const patchedTiff = patched.data();
 	bool upright = true;
 	forEachEntry(*tiff, [&](const LocatedEntry& entry) {
 		if (entry.count != 1)
@@ -254,6 +255,19 @@ QByteArray patchedExifApp1(QByteArrayView payload, QSize uprightOutputSize)
 			store<uint32_t>(patchedTiff + *next, 0, tiff->littleEndian);
 	}
 	return patched;
+}
+
+// CRC-32 as PNG defines it
+uint32_t pngCrc(QByteArrayView data) noexcept
+{
+	uint32_t crc = 0xFFFFFFFF;
+	for (const char byte : data)
+	{
+		crc ^= static_cast<uchar>(byte);
+		for (int bit = 0; bit < 8; ++bit)
+			crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320 : crc >> 1;
+	}
+	return ~crc;
 }
 
 // Reverses the byte order of each value; a RATIONAL is two LONGs
@@ -457,7 +471,7 @@ void prepareExifTagsForOutput(ExifTags& tags, QSize uprightOutputSize)
 	setPixelDimension(PixelYDimensionTag, uprightOutputSize.height());
 }
 
-QByteArray exifApp1FromTags(const ExifTags& tags)
+QByteArray exifTiffFromTags(const ExifTags& tags)
 {
 	// Written in this order, each IFD followed by the values that do not fit its entries.
 	// static: MSVC's optimized build crashes when a lambda captures this constexpr local by reference.
@@ -499,6 +513,8 @@ QByteArray exifApp1FromTags(const ExifTags& tags)
 	{
 		if (ifds[i].empty())
 			continue;
+		if (ifds[i].size() > std::numeric_limits<uint16_t>::max()) // an IFD's entry count is 16-bit
+			return {};
 
 		std::ranges::stable_sort(ifds[i], {}, &ExifEntry::tag);
 		ifdOffsets[i] = tiffSize;
@@ -506,7 +522,7 @@ QByteArray exifApp1FromTags(const ExifTags& tags)
 		for (const ExifEntry& entry : ifds[i])
 			tiffSize += outOfLineSize(entry);
 	}
-	if (ExifHeader.size() + tiffSize > MaxApp1PayloadSize)
+	if (int64_t{ tiffSize } > std::numeric_limits<uint32_t>::max()) // TIFF's offsets are 32-bit
 		return {};
 
 	const bool littleEndian = tags.littleEndian;
@@ -519,48 +535,48 @@ QByteArray exifApp1FromTags(const ExifTags& tags)
 		}
 	}
 
-	QByteArray payload = ExifHeader.toByteArray();
-	payload.reserve(ExifHeader.size() + tiffSize);
-	payload += littleEndian ? "II" : "MM";
-	payload += encoded<uint16_t>(42, littleEndian) + encoded<uint32_t>(8, littleEndian);
+	QByteArray tiff;
+	tiff.reserve(tiffSize);
+	tiff += littleEndian ? "II" : "MM";
+	tiff += encoded<uint16_t>(42, littleEndian) + encoded<uint32_t>(8, littleEndian);
 	for (size_t i = 0; i < ifds.size(); ++i)
 	{
 		if (ifds[i].empty())
 			continue;
 
-		assert_r(payload.size() - ExifHeader.size() == ifdOffsets[i]);
+		assert_r(tiff.size() == ifdOffsets[i]);
 		const qsizetype valuesOffset = ifdOffsets[i] + 2 + 12 * std::ssize(ifds[i]) + 4;
 		QByteArray values;
-		payload += encoded(static_cast<uint16_t>(ifds[i].size()), littleEndian);
+		tiff += encoded(static_cast<uint16_t>(ifds[i].size()), littleEndian);
 		for (const ExifEntry& entry : ifds[i])
 		{
-			payload += encoded(entry.tag, littleEndian) + encoded(entry.type, littleEndian) + encoded(entry.count, littleEndian);
+			tiff += encoded(entry.tag, littleEndian) + encoded(entry.type, littleEndian) + encoded(entry.count, littleEndian);
 			if (entry.value.size() <= 4)
 			{
-				payload += entry.value + QByteArray(4 - entry.value.size(), '\0');
+				tiff += entry.value + QByteArray(4 - entry.value.size(), '\0');
 				continue;
 			}
 
-			payload += encoded(static_cast<uint32_t>(valuesOffset + values.size()), littleEndian);
+			tiff += encoded(static_cast<uint32_t>(valuesOffset + values.size()), littleEndian);
 			values += entry.value;
 			if (values.size() % 2 != 0)
 				values += '\0';
 		}
-		payload += encoded<uint32_t>(0, littleEndian) + values; // no next IFD
+		tiff += encoded<uint32_t>(0, littleEndian) + values; // no next IFD
 	}
-	return payload;
+	return tiff;
 }
 
-QByteArray jpegExifApp1ForOutput(QByteArrayView jpeg, QSize uprightOutputSize)
+QByteArray jpegExifTiffForOutput(QByteArrayView jpeg, QSize uprightOutputSize)
 {
 	const std::optional<QByteArrayView> payload = findExifApp1(jpeg);
-	return payload ? patchedExifApp1(*payload, uprightOutputSize) : QByteArray{};
+	return payload ? patchedExifTiff(payload->sliced(ExifHeader.size()), uprightOutputSize) : QByteArray{};
 }
 
-QByteArray jpegWithExifApp1(QByteArrayView jpeg, QByteArrayView exifApp1)
+QByteArray jpegWithExif(QByteArrayView jpeg, QByteArrayView exifTiff)
 {
-	assert_and_return_r(jpeg.startsWith("\xFF\xD8") && exifApp1.size() <= MaxApp1PayloadSize, jpeg.toByteArray());
-	if (exifApp1.empty())
+	assert_and_return_r(jpeg.startsWith("\xFF\xD8"), jpeg.toByteArray());
+	if (exifTiff.empty() || exifTiff.size() > MaxJpegExifTiffSize)
 		return jpeg.toByteArray();
 
 	// JFIF requires its APP0 right after SOI
@@ -571,14 +587,33 @@ QByteArray jpegWithExifApp1(QByteArrayView jpeg, QByteArrayView exifApp1)
 			insertAt = app0End;
 	}
 
+	const qsizetype payloadSize = ExifHeader.size() + exifTiff.size();
 	QByteArray result;
-	result.reserve(jpeg.size() + 4 + exifApp1.size());
+	result.reserve(jpeg.size() + 4 + payloadSize);
 	result += jpeg.first(insertAt);
 	result += "\xFF\xE1";
-	result += encoded(static_cast<uint16_t>(exifApp1.size() + 2), false);
-	result += exifApp1;
+	result += encoded(static_cast<uint16_t>(payloadSize + 2), false); // the length counts its own two bytes
+	result += ExifHeader;
+	result += exifTiff;
 	result += jpeg.sliced(insertAt);
 	return result;
+}
+
+QByteArray pngWithExif(QByteArray png, QByteArrayView exifTiff)
+{
+	assert_and_return_r(png.startsWith(PngSignature) && png.size() >= PngIhdrEnd, png);
+	if (exifTiff.empty() || exifTiff.size() > std::numeric_limits<int32_t>::max())
+		return png;
+
+	// The data's length, the type, the data, then the CRC of the type and the data
+	QByteArray chunk;
+	chunk.reserve(4 + 4 + exifTiff.size() + 4);
+	chunk += encoded(static_cast<uint32_t>(exifTiff.size()), false);
+	chunk += "eXIf";
+	chunk += exifTiff;
+	chunk += encoded(pngCrc(QByteArrayView{ chunk }.sliced(4)), false);
+	png.insert(PngIhdrEnd, chunk);
+	return png;
 }
 
 } // namespace ImageMetadata

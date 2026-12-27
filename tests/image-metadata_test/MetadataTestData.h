@@ -114,7 +114,7 @@ struct TestEntry
 };
 
 // IFD0 at offset 8, then the Exif, GPS and interoperability IFDs and IFD1, each written when given entries, with the pointers to them.
-// Every value that does not fit its entry follows all the IFDs, unaligned: a layout unlike exifApp1FromTags()'s.
+// Every value that does not fit its entry follows all the IFDs, unaligned: a layout unlike exifTiffFromTags()'s.
 [[nodiscard]] inline QByteArray tiffWithIfds(ByteOrder order, std::vector<TestEntry> ifd0, std::vector<TestEntry> exif = {}, std::vector<TestEntry> gps = {},
 	std::vector<TestEntry> interoperability = {}, std::vector<TestEntry> ifd1 = {})
 {
@@ -304,7 +304,7 @@ enum class FullSizeIfd { SubIfd, Chained };
 	return segment(0xE2, QByteArray{ "ICC_PROFILE\0", 12 } + static_cast<char>(sequence) + static_cast<char>(count) + part);
 }
 
-// By directory, then tag: exifApp1FromTags() sorts each IFD's entries
+// By directory, then tag: exifTiffFromTags() sorts each IFD's entries
 [[nodiscard]] inline std::vector<ImageMetadata::ExifEntry> sortedEntries(std::vector<ImageMetadata::ExifEntry> entries)
 {
 	std::ranges::sort(entries, {}, [](const ImageMetadata::ExifEntry& entry) { return std::pair{ entry.directory, entry.tag }; });

@@ -378,16 +378,13 @@ TEST_CASE("exifTagsFromTiff: a file cannot multiply the entries or the size of t
 	}
 }
 
-TEST_CASE("exifApp1FromTags: reads back as the same entries without IFD1; each IFD sorted by tag", "[exif]")
+TEST_CASE("exifTiffFromTags: reads back as the same entries without IFD1; each IFD sorted by tag", "[exif]")
 {
 	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
 	{
 		const bool littleEndian = order == ByteOrder::Little;
 		CAPTURE(littleEndian);
-		const QByteArray payload = exifApp1FromTags(sampleTags(order));
-		REQUIRE(payload.startsWith(QByteArray{ "Exif\0\0", 6 }));
-
-		const ExifTags read = exifTagsFromApp1(payload);
+		const ExifTags read = exifTagsFromTiff(exifTiffFromTags(sampleTags(order)));
 		ExifTags expected = sampleTags(order);
 		removeDirectory(expected, ExifDirectory::Ifd1);
 		REQUIRE(read.littleEndian == littleEndian);
@@ -406,11 +403,11 @@ TEST_CASE("exifApp1FromTags: reads back as the same entries without IFD1; each I
 	}
 }
 
-TEST_CASE("exifApp1FromTags: every IFD and every value outside its entry starts on a word boundary", "[exif]")
+TEST_CASE("exifTiffFromTags: every IFD and every value outside its entry starts on a word boundary", "[exif]")
 {
-	const QByteArray app1 = exifApp1FromTags(sampleTags(ByteOrder::Little));
+	const QByteArray bytes = exifTiffFromTags(sampleTags(ByteOrder::Little));
 	// A copy: GCC's -Warray-bounds follows QByteArray::data() into its 1-byte empty-array fallback and flags these reads
-	const std::vector<char> tiff(app1.cbegin() + 6, app1.cend());
+	const std::vector<char> tiff(bytes.cbegin(), bytes.cend());
 	const auto read16 = [&](qsizetype offset) { return qFromLittleEndian<uint16_t>(tiff.data() + offset); };
 	const auto read32 = [&](qsizetype offset) { return qFromLittleEndian<uint32_t>(tiff.data() + offset); };
 	const auto typeSize = [](uint16_t type) { return type == ShortType ? 2 : type == LongType ? 4 : type == RationalType ? 8 : 1; };
@@ -434,20 +431,47 @@ TEST_CASE("exifApp1FromTags: every IFD and every value outside its entry starts 
 	REQUIRE(ifds.size() == 4);
 }
 
-TEST_CASE("exifApp1FromTags: empty without entries to write or when they do not fit a segment", "[exif]")
+TEST_CASE("exifTiffFromTags: empty without entries to write or with more than an IFD can count", "[exif]")
 {
-	REQUIRE(exifApp1FromTags({}).isEmpty());
+	REQUIRE(exifTiffFromTags({}).isEmpty());
 
 	ExifTags onlyIfd1 = sampleTags(ByteOrder::Little);
 	std::erase_if(onlyIfd1.entries, [](const ExifEntry& entry) { return entry.directory != ExifDirectory::Ifd1; });
-	REQUIRE(exifApp1FromTags(onlyIfd1).isEmpty());
+	REQUIRE(exifTiffFromTags(onlyIfd1).isEmpty());
 
-	// The Exif header, the TIFF header and an IFD0 of one entry take 32 bytes of the 65533 a segment holds; an odd value is padded
-	const auto payloadWithValueOf = [](qsizetype size) {
-		return exifApp1FromTags({ .entries = { { ExifDirectory::Ifd0, 0x9C9C, ByteType, static_cast<uint32_t>(size), QByteArray(size, 'x') } } });
+	const std::vector<ExifEntry> mostEntries(65535, { ExifDirectory::Gps, 0x0000, ByteType, 1, "x" });
+	REQUIRE(exifTagsFromTiff(exifTiffFromTags({ .entries = mostEntries })).entries.size() == mostEntries.size());
+	std::vector<ExifEntry> tooMany = mostEntries;
+	tooMany.push_back(mostEntries.front());
+	REQUIRE(exifTiffFromTags({ .entries = tooMany }).isEmpty());
+}
+
+TEST_CASE("jpegWithExif and pngWithExif: EXIF too large for a JPEG's segment goes into a PNG", "[exif]")
+{
+	// The TIFF header and an IFD0 of one entry take 26 bytes of the 65527 a segment holds after the Exif header; an odd value is padded
+	const auto tiffWithValueOf = [](qsizetype size) {
+		return exifTiffFromTags({ .entries = { { ExifDirectory::Ifd0, 0x9C9C, ByteType, static_cast<uint32_t>(size), QByteArray(size, 'x') } } });
 	};
-	REQUIRE(payloadWithValueOf(65500).size() == 65532);
-	REQUIRE(payloadWithValueOf(65501).isEmpty());
+	const QByteArray fitting = tiffWithValueOf(65500), tooLarge = tiffWithValueOf(65501);
+	REQUIRE(fitting.size() == MaxJpegExifTiffSize - 1);
+	REQUIRE(tooLarge.size() == MaxJpegExifTiffSize + 1);
+
+	CHECK(readEmbeddedMetadata(jpegWithExif(jpegFile({}), fitting)).exif == exifTagsFromTiff(fitting));
+	CHECK(jpegWithExif(jpegFile({}), tooLarge) == jpegFile({}));
+
+	const QByteArray png = QByteArray{ "\x89PNG\r\n\x1A\n", 8 } + pngChunk("IHDR", QByteArray(13, '\0')) + pngChunk("IEND", {});
+	CHECK(readEmbeddedMetadata(pngWithExif(png, tooLarge)).exif == exifTagsFromTiff(tooLarge));
+}
+
+TEST_CASE("pngWithExif: a chunk after IHDR with its CRC", "[exif]")
+{
+	const QByteArray header = QByteArray{ "\x89PNG\r\n\x1A\n", 8 } + pngChunk("IHDR", QByteArray(13, '\0'));
+	const QByteArray rest = pngChunk("IDAT", "x") + pngChunk("IEND", {});
+	const QByteArray tiff{ "II*\0\x08\0\0\0\0\0\0\0\0\0", 14 };
+
+	const QByteArray crc = QByteArray::fromHex("6fca5c47"); // from zlib's crc32()
+	CHECK(pngWithExif(header + rest, tiff) == header + bytesOf<uint32_t>(14, ByteOrder::Big) + "eXIf" + tiff + crc + rest);
+	CHECK(pngWithExif(header + rest, {}) == header + rest);
 }
 
 TEST_CASE("prepareExifTagsForOutput: keeps what describes the output image", "[exif]")
@@ -484,7 +508,7 @@ TEST_CASE("prepareExifTagsForOutput: adds no orientation; no pixel dimensions wi
 	REQUIRE(tags == make);
 }
 
-TEST_CASE("jpegExifApp1ForOutput: the JPEG's own payload edited in place", "[exif]")
+TEST_CASE("jpegExifTiffForOutput: the JPEG's own EXIF edited in place", "[exif]")
 {
 	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
 	{
@@ -493,10 +517,10 @@ TEST_CASE("jpegExifApp1ForOutput: the JPEG's own payload edited in place", "[exi
 			const bool littleEndian = order == ByteOrder::Little;
 			CAPTURE(littleEndian, orientation);
 			const QByteArray sourceTiff = jpegSourceTiff(order, orientation);
-			const QByteArray output = jpegExifApp1ForOutput(jpegFile(exifSegment(sourceTiff)), QSize{ 300, 200 });
-			REQUIRE(output.size() == exifPayload(sourceTiff).size());
+			const QByteArray output = jpegExifTiffForOutput(jpegFile(exifSegment(sourceTiff)), QSize{ 300, 200 });
+			REQUIRE(output.size() == sourceTiff.size());
 
-			ExifTags expected = exifTagsFromApp1(exifPayload(sourceTiff));
+			ExifTags expected = exifTagsFromTiff(sourceTiff);
 			for (ExifEntry& entry : expected.entries)
 			{
 				if (entry.tag == OrientationTag)
@@ -509,15 +533,15 @@ TEST_CASE("jpegExifApp1ForOutput: the JPEG's own payload edited in place", "[exi
 			// The thumbnail keeps the source's orientation
 			if (orientation != 1)
 				removeDirectory(expected, ExifDirectory::Ifd1);
-			REQUIRE(exifTagsFromApp1(output) == expected);
+			REQUIRE(exifTagsFromTiff(output) == expected);
 		}
 	}
 }
 
-TEST_CASE("jpegExifApp1ForOutput: empty for a JPEG without EXIF", "[exif]")
+TEST_CASE("jpegExifTiffForOutput: empty for a JPEG without EXIF", "[exif]")
 {
-	REQUIRE(jpegExifApp1ForOutput(jpegFile({}), QSize{ 300, 200 }).isEmpty());
-	REQUIRE(jpegExifApp1ForOutput(jpegFile(segment(0xE1, "http://ns.adobe.com/xap/1.0/")), QSize{ 300, 200 }).isEmpty());
+	REQUIRE(jpegExifTiffForOutput(jpegFile({}), QSize{ 300, 200 }).isEmpty());
+	REQUIRE(jpegExifTiffForOutput(jpegFile(segment(0xE1, "http://ns.adobe.com/xap/1.0/")), QSize{ 300, 200 }).isEmpty());
 }
 
 TEST_CASE("ExifTagsAssembler: leaves out sub-IFD pointers; unknown types; the MakerNote; a tag found again", "[exif]")
@@ -574,16 +598,16 @@ TEST_CASE("ExifTagsAssembler: IFD0 is the first candidate holding a Make or else
 	CHECK(assembler.takeTags().entries == std::vector{ orientation });
 }
 
-TEST_CASE("jpegWithExifApp1: the segment follows SOI and APP0 when present", "[exif]")
+TEST_CASE("jpegWithExif: the segment follows SOI and APP0 when present", "[exif]")
 {
-	const QByteArray payload = exifPayload(sampleTiff(ByteOrder::Little));
+	const QByteArray tiff = sampleTiff(ByteOrder::Little), payload = exifPayload(tiff);
 	const QByteArray app0 = segment(0xE0, QByteArray{ "JFIF\0\x01\x01\0\0\x01\0\x01\0\0", 14 });
 
-	REQUIRE(jpegWithExifApp1(jpegFile({}), payload) == jpegFile(segment(0xE1, payload)));
-	REQUIRE(jpegWithExifApp1(jpegFile(app0), payload) == jpegFile(app0 + segment(0xE1, payload)));
-	REQUIRE(jpegWithExifApp1(jpegFile(app0), {}) == jpegFile(app0));
+	REQUIRE(jpegWithExif(jpegFile({}), tiff) == jpegFile(segment(0xE1, payload)));
+	REQUIRE(jpegWithExif(jpegFile(app0), tiff) == jpegFile(app0 + segment(0xE1, payload)));
+	REQUIRE(jpegWithExif(jpegFile(app0), {}) == jpegFile(app0));
 
-	const QByteArray written = jpegWithExifApp1(jpegFile(app0), payload);
+	const QByteArray written = jpegWithExif(jpegFile(app0), tiff);
 	const std::optional<QByteArrayView> found = findExifApp1(written);
 	REQUIRE(found);
 	REQUIRE(found->toByteArray() == payload);

@@ -44,7 +44,7 @@ struct ExifEntry
 	bool operator==(const ExifEntry&) const = default;
 };
 
-// The pointers to sub-IFDs are not entries: exifApp1FromTags() writes its own
+// The pointers to sub-IFDs are not entries: exifTiffFromTags() writes its own
 struct ExifTags
 {
 	bool littleEndian = true;
@@ -93,15 +93,21 @@ private:
 // - leaves out IFD1, the MakerNote, and IFD0's tags other than the descriptive ones: those refer to the source file's layout;
 // - sets Orientation to 1, and PixelXDimension and PixelYDimension to the output size, adding them when the Exif IFD has other entries.
 void prepareExifTagsForOutput(ExifTags& tags, QSize uprightOutputSize);
-// An APP1 payload holding the entries of tags, except IFD1's. Empty without entries outside IFD1, or when they do not fit a segment.
-[[nodiscard]] QByteArray exifApp1FromTags(const ExifTags& tags);
+// A TIFF structure holding the entries of tags, except IFD1's, for jpegWithExif() or pngWithExif().
+// Empty without entries outside IFD1, or when they exceed what TIFF can address: 65535 entries per IFD, 4 GiB in all.
+[[nodiscard]] QByteArray exifTiffFromTags(const ExifTags& tags);
 
-// The APP1 payload for a JPEG of jpeg's image written upright at uprightOutputSize; empty when jpeg has no EXIF. jpeg starts with SOI.
-// jpeg's own payload is copied, its orientation and pixel dimensions set in place, and its thumbnail unlinked when the source was not
+// The EXIF, as a TIFF structure, for jpeg's image written upright at uprightOutputSize; empty when jpeg has no EXIF. jpeg starts with SOI.
+// jpeg's own EXIF is copied, its orientation and pixel dimensions set in place, and its thumbnail unlinked when the source was not
 // upright: in place, the MakerNote's offsets stay valid.
-[[nodiscard]] QByteArray jpegExifApp1ForOutput(QByteArrayView jpeg, QSize uprightOutputSize);
-// jpeg with an APP1 segment holding exifApp1 inserted after SOI, and after APP0 when present; jpeg itself when exifApp1 is empty.
-// jpeg starts with SOI and holds no EXIF.
-[[nodiscard]] QByteArray jpegWithExifApp1(QByteArrayView jpeg, QByteArrayView exifApp1);
+[[nodiscard]] QByteArray jpegExifTiffForOutput(QByteArrayView jpeg, QSize uprightOutputSize);
+// The longest TIFF structure jpegWithExif() can write: an APP1 segment holds 65533 bytes, 6 of them EXIF's header
+inline constexpr qsizetype MaxJpegExifTiffSize = 65527;
+// jpeg with an APP1 segment holding exifTiff inserted after SOI, and after APP0 when present. jpeg starts with SOI and holds no EXIF.
+// jpeg itself when exifTiff is empty or longer than MaxJpegExifTiffSize.
+[[nodiscard]] QByteArray jpegWithExif(QByteArrayView jpeg, QByteArrayView exifTiff);
+// png with an eXIf chunk holding exifTiff inserted after IHDR. png is a whole file that holds no EXIF.
+// png itself when exifTiff is empty or longer than a chunk can be, 2 GiB.
+[[nodiscard]] QByteArray pngWithExif(QByteArray png, QByteArrayView exifTiff);
 
 } // namespace ImageMetadata
