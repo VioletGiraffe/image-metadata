@@ -11,6 +11,7 @@ RESTORE_COMPILER_WARNINGS
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <ranges>
 #include <variant>
@@ -226,19 +227,28 @@ std::optional<Channels> pngChannels(uchar colorType)
 	}
 }
 
-EmbeddedMetadata readPng(QByteArrayView png)
+// After the signature, each chunk is its data's big-endian length, its type, the data, then a CRC. Ends before IEND.
+template <typename Visitor>
+void forEachPngChunk(QByteArrayView png, const Visitor& visit)
 {
-	// After the signature, each chunk is its data's big-endian length, its type, the data, then a CRC
-	EmbeddedMetadata metadata;
-	bool hasTransparencyChunk = false;
 	for (qsizetype pos = PngSignature.size(); pos + 12 <= png.size();)
 	{
 		const qsizetype length = qFromBigEndian<uint32_t>(png.data() + pos);
-		if (length > png.size() - pos - 12)
+		const QByteArrayView type = png.sliced(pos + 4, 4);
+		if (length > png.size() - pos - 12 || type == "IEND")
 			break;
 
-		const QByteArrayView type = png.sliced(pos + 4, 4), data = png.sliced(pos + 8, length);
-		if (type == "IHDR" && length >= 13) // the width, the height, the bit depth, then the color type
+		visit(type, png.sliced(pos + 8, length));
+		pos += 12 + length;
+	}
+}
+
+EmbeddedMetadata readPng(QByteArrayView png)
+{
+	EmbeddedMetadata metadata;
+	bool hasTransparencyChunk = false;
+	forEachPngChunk(png, [&](QByteArrayView type, QByteArrayView data) {
+		if (type == "IHDR" && data.size() >= 13) // the width, the height, the bit depth, then the color type
 		{
 			const uchar bits = static_cast<uchar>(data[8]), colorType = static_cast<uchar>(data[9]);
 			metadata.channels = pngChannels(colorType);
@@ -252,11 +262,7 @@ EmbeddedMetadata readPng(QByteArrayView png)
 			metadata.exif = exifTagsFromChunk(data);
 		else if (type == "iCCP")
 			metadata.iccProfile = iccProfileFromIccp(data);
-		else if (type == "IEND")
-			break;
-
-		pos += 12 + length;
-	}
+	});
 
 	// The specification allows tRNS only for color types without alpha
 	if (metadata.channels && hasTransparencyChunk && !metadata.channels->alpha)
@@ -433,6 +439,19 @@ EmbeddedMetadata readEmbeddedMetadata(QByteArrayView file)
 	if (file.startsWith("BM"))
 		return readBmp(file);
 	return {};
+}
+
+int pngFrameCount(QByteArrayView png)
+{
+	if (!png.startsWith(PngSignature))
+		return 0;
+
+	uint32_t frames = 1;
+	forEachPngChunk(png, [&frames](QByteArrayView type, QByteArrayView data) {
+		if (type == "acTL" && data.size() >= 8) // the number of frames, then of plays
+			frames = qFromBigEndian<uint32_t>(data.data());
+	});
+	return static_cast<int>(std::min<uint32_t>(frames, std::numeric_limits<int>::max()));
 }
 
 } // namespace ImageMetadata

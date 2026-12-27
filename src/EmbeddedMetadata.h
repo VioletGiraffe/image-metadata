@@ -64,5 +64,7 @@ struct EmbeddedMetadata
 
 // A JPEG's, a TIFF's, a PNG's, a WebP's, a GIF's or a BMP's, by content; empty for any other file
 [[nodiscard]] EmbeddedMetadata readEmbeddedMetadata(QByteArrayView file);
+// The frames an animated PNG states; 1 for any other PNG, 0 for any other file
+[[nodiscard]] int pngFrameCount(QByteArrayView png);
 
 } // namespace ImageMetadata

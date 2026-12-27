@@ -19,6 +19,7 @@ RESTORE_COMPILER_WARNINGS
 #include <bit>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -636,6 +637,20 @@ TEST_CASE("readEmbeddedMetadata PNG: eXIf with or without APP1's header; iCCP de
 		const QByteArray truncated = header + pngChunk("eXIf", tiff).chopped(5);
 		CHECK(readEmbeddedMetadata(truncated).exif.entries.empty());
 	}
+}
+
+TEST_CASE("pngFrameCount: an animated PNG's frames; 1 for another PNG; 0 for another file", "[exif]")
+{
+	const QByteArray header = QByteArray{ "\x89PNG\r\n\x1A\n", 8 } + pngChunk("IHDR", QByteArray(13, '\0'));
+	const QByteArray image = pngChunk("IDAT", "x") + pngChunk("IEND", {});
+	const auto animationControl = [](uint32_t frames) { return pngChunk("acTL", bytesOf(frames, ByteOrder::Big) + QByteArray(4, '\0')); };
+
+	CHECK(pngFrameCount(header + image) == 1);
+	CHECK(pngFrameCount(header + animationControl(1) + image) == 1);
+	CHECK(pngFrameCount(header + animationControl(3) + image) == 3);
+	CHECK(pngFrameCount(header + animationControl(0xFFFFFFFF) + image) == std::numeric_limits<int>::max());
+	CHECK(pngFrameCount(header + pngChunk("acTL", "abc") + image) == 1); // too short to state a count
+	CHECK(pngFrameCount("not a PNG") == 0);
 }
 
 TEST_CASE("readEmbeddedMetadata WebP: EXIF with or without APP1's header and ICCP after an odd-sized chunk", "[exif]")
