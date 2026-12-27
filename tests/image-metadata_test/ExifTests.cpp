@@ -639,6 +639,32 @@ TEST_CASE("readEmbeddedMetadata PNG: eXIf with or without APP1's header; iCCP de
 	}
 }
 
+TEST_CASE("readEmbeddedMetadata TIFF: a file that starts with its thumbnail states its full-size image's fields", "[exif]")
+{
+	const FullSizeIfd placement = GENERATE(FullSizeIfd::SubIfd, FullSizeIfd::Chained);
+	constexpr ByteOrder order = ByteOrder::Little;
+	constexpr uint16_t ModelTag = 0x0110, ImageWidthTag = 0x0100;
+	const TestEntry thumbnailProfile{ 0x8773, UndefinedType, 9, "thumbnail" };
+	const EmbeddedMetadata metadata = readEmbeddedMetadata(tiffWithThumbnailFirst(order, placement,
+		{ { MakeTag, AsciiType, 6, ascii("Canon") }, { ModelTag, AsciiType, 6, ascii("Thumb") }, thumbnailProfile }, { { ModelTag, AsciiType, 5, ascii("Full") } }));
+
+	const auto valuesOf = [&](uint16_t tag) {
+		std::vector<QByteArray> values;
+		for (const ExifEntry& entry : metadata.exif.entries)
+		{
+			if (entry.directory == ExifDirectory::Ifd0 && entry.tag == tag)
+				values.push_back(entry.value);
+		}
+		return values;
+	};
+	CHECK(valuesOf(ImageWidthTag) == std::vector{ bytesOf<uint32_t>(64, order) });
+	CHECK(valuesOf(ModelTag) == std::vector{ ascii("Full") });
+	CHECK(valuesOf(MakeTag) == std::vector{ ascii("Canon") }); // only IFD0 states it
+	CHECK(metadata.iccProfile.isEmpty()); // the thumbnail's own
+	REQUIRE(metadata.bitDepth);
+	CHECK(metadata.bitDepth->bits == 8);
+}
+
 TEST_CASE("pngFrameCount: an animated PNG's frames; 1 for another PNG; 0 for another file", "[exif]")
 {
 	const QByteArray header = QByteArray{ "\x89PNG\r\n\x1A\n", 8 } + pngChunk("IHDR", QByteArray(13, '\0'));

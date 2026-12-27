@@ -50,7 +50,7 @@ struct Channels
 // The EXIF, the ICC profile, the bit depth and the channels an image file states; a JPEG's traits
 struct EmbeddedMetadata
 {
-	// A TIFF's describe its first page:
+	// A TIFF's describe its first page, or the full-size image when the file starts with a preview, see findTiffImageBehindPreview():
 	// - without the BitsPerSample and SampleFormat that bitDepth holds;
 	// - without the SamplesPerPixel, PhotometricInterpretation and ExtraSamples that channels holds;
 	// - without IFD1: the IFDs after IFD0 are its other pages or reduced-resolution images, not EXIF's thumbnail.

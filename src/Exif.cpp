@@ -133,11 +133,61 @@ void visitIfd(const TiffView& tiff, ExifDirectory directory, qsizetype ifd, Read
 	}
 }
 
+// ifd0: the offset of the IFD to read as IFD0
+template <typename Visitor>
+void forEachEntry(const TiffView& tiff, qsizetype ifd0, const Visitor& visit)
+{
+	ReadDirectories readDirectories;
+	visitIfd(tiff, ExifDirectory::Ifd0, ifd0, readDirectories, visit);
+}
+
 template <typename Visitor>
 void forEachEntry(const TiffView& tiff, const Visitor& visit)
 {
-	ReadDirectories readDirectories;
-	visitIfd(tiff, ExifDirectory::Ifd0, tiff.read32(4), readDirectories, visit);
+	forEachEntry(tiff, tiff.read32(4), visit);
+}
+
+ExifTags tagsFromIfd0At(const TiffView& tiff, qsizetype ifd0)
+{
+	// Each value is copied. In a malicious file, every entry can hold the same, largest value.
+	// Not the data's own size: a small file may share a value between a few entries.
+	const qsizetype maxValuesSize = 2 * tiff.bytes.size();
+	qsizetype valuesSize = 0;
+
+	ExifTags tags{ .littleEndian = tiff.littleEndian };
+	forEachEntry(tiff, ifd0, [&](const LocatedEntry& entry) {
+		if (entry.valueSize > maxValuesSize - valuesSize)
+			return;
+		valuesSize += entry.valueSize;
+		tags.entries.push_back({ entry.directory, entry.tag, entry.type, entry.count, tiff.bytes.sliced(entry.valueOffset, entry.valueSize).toByteArray() });
+	});
+	return tags;
+}
+
+// IFD0's tags about the picture, not about how the file stores it
+bool isDescriptiveIfd0Tag(uint16_t tag) noexcept
+{
+	static constexpr std::array<uint16_t, 18> descriptiveTags{
+		0x010E, // ImageDescription
+		MakeTag,
+		0x0110, // Model
+		OrientationTag,
+		0x011A, // XResolution
+		0x011B, // YResolution
+		0x0128, // ResolutionUnit
+		0x0131, // Software
+		0x0132, // DateTime
+		0x013B, // Artist
+		0x4746, // Rating
+		0x4749, // RatingPercent
+		0x8298, // Copyright
+		0x9C9B, // XPTitle
+		0x9C9C, // XPComment
+		0x9C9D, // XPAuthor
+		0x9C9E, // XPKeywords
+		0x9C9F, // XPSubject
+	};
+	return std::ranges::contains(descriptiveTags, tag);
 }
 
 // colorSpace: the Exif IFD's ColorSpace; interoperabilityIndexR03: the Interoperability IFD's index starts with "R03"
@@ -249,21 +299,25 @@ ExifTags exifTagsFromApp1(QByteArrayView payload)
 ExifTags exifTagsFromTiff(QByteArrayView bytes)
 {
 	const std::optional<TiffView> tiff = tiffView(bytes);
+	return tiff ? tagsFromIfd0At(*tiff, tiff->read32(4)) : ExifTags{};
+}
+
+ExifTags exifTagsFromTiff(QByteArrayView bytes, uint32_t imageIfd)
+{
+	const std::optional<TiffView> tiff = tiffView(bytes);
 	if (!tiff)
 		return {};
 
-	// Each value is copied. In a malicious file, every entry can hold the same, largest value.
-	// Not the data's own size: a small file may share a value between a few entries.
-	const qsizetype maxValuesSize = 2 * bytes.size();
-	qsizetype valuesSize = 0;
-
-	ExifTags tags{ .littleEndian = tiff->littleEndian };
-	forEachEntry(*tiff, [&](const LocatedEntry& entry) {
-		if (entry.valueSize > maxValuesSize - valuesSize)
-			return;
-		valuesSize += entry.valueSize;
-		tags.entries.push_back({ entry.directory, entry.tag, entry.type, entry.count, tiff->bytes.sliced(entry.valueOffset, entry.valueSize).toByteArray() });
-	});
+	ExifTags tags = tagsFromIfd0At(*tiff, imageIfd);
+	std::set<std::pair<ExifDirectory, uint16_t>> stated;
+	for (const ExifEntry& entry : tags.entries)
+		stated.emplace(entry.directory, entry.tag);
+	for (ExifEntry& entry : tagsFromIfd0At(*tiff, tiff->read32(4)).entries)
+	{
+		const bool describesPicture = entry.directory == ExifDirectory::Ifd0 ? isDescriptiveIfd0Tag(entry.tag) : entry.directory != ExifDirectory::Ifd1;
+		if (describesPicture && !stated.contains({ entry.directory, entry.tag }))
+			tags.entries.push_back(std::move(entry));
+	}
 	return tags;
 }
 
@@ -372,31 +426,10 @@ bool ExifTagsAssembler::holds(ExifDirectory directory, uint16_t tag, int ifd0Ind
 
 void prepareExifTagsForOutput(ExifTags& tags, QSize uprightOutputSize)
 {
-	// static: see writtenDirectories in exifApp1FromTags()
-	static constexpr std::array<uint16_t, 18> descriptiveIfd0Tags{
-		0x010E, // ImageDescription
-		MakeTag,
-		0x0110, // Model
-		OrientationTag,
-		0x011A, // XResolution
-		0x011B, // YResolution
-		0x0128, // ResolutionUnit
-		0x0131, // Software
-		0x0132, // DateTime
-		0x013B, // Artist
-		0x4746, // Rating
-		0x4749, // RatingPercent
-		0x8298, // Copyright
-		0x9C9B, // XPTitle
-		0x9C9C, // XPComment
-		0x9C9D, // XPAuthor
-		0x9C9E, // XPKeywords
-		0x9C9F, // XPSubject
-	};
 	std::erase_if(tags.entries, [&](const ExifEntry& entry) {
 		switch (entry.directory)
 		{
-		case ExifDirectory::Ifd0: return !std::ranges::contains(descriptiveIfd0Tags, entry.tag);
+		case ExifDirectory::Ifd0: return !isDescriptiveIfd0Tag(entry.tag);
 		case ExifDirectory::Exif: return entry.tag == MakerNoteTag;
 		case ExifDirectory::Ifd1: return true;
 		default: return false;

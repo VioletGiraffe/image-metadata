@@ -13,6 +13,7 @@ RESTORE_COMPILER_WARNINGS
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <vector>
 
 using namespace ImageMetadata;
@@ -249,4 +250,83 @@ TEST_CASE("jpegWithTables: a TIFF's JPEGTables go after the strip's SOI", "[tiff
 	CHECK(jpegWithTables({}, strip) == strip);
 	CHECK(jpegWithTables(quantization, strip) == strip);
 	CHECK(jpegWithTables(Soi + quantization, strip.sliced(2)) == strip.sliced(2));
+}
+
+TEST_CASE("findTiffImageBehindPreview: the full-size image of a file that starts with its thumbnail", "[tiffpreviews]")
+{
+	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
+	const FullSizeIfd placement = GENERATE(FullSizeIfd::SubIfd, FullSizeIfd::Chained);
+	const auto find = [&](const std::vector<TestEntry>& ifd0Extra, const std::vector<TestEntry>& fullSizeExtra) {
+		return findTiffImageBehindPreview(readerOf(tiffWithThumbnailFirst(order, placement, ifd0Extra, fullSizeExtra)));
+	};
+
+	const std::optional<TiffFullSizeImage> image = find({}, {});
+	REQUIRE(image);
+	CHECK(image->ifdOffset == 8 + ifdSize(placement == FullSizeIfd::SubIfd ? 10 : 9));
+	CHECK(image->size == QSize{ 64, 32 });
+	CHECK(image->orientation == QImageIOHandler::TransformationNone);
+	CHECK(image->uprightSize() == QSize{ 64, 32 });
+
+	// IFD0's orientation applies unless the image states its own
+	const std::optional<TiffFullSizeImage> turned = find({ shortEntry(OrientationTag, 6, order) }, {});
+	REQUIRE(turned);
+	CHECK(turned->orientation == QImageIOHandler::TransformationRotate90);
+	CHECK(turned->uprightSize() == QSize{ 32, 64 });
+	const std::optional<TiffFullSizeImage> ownOrientation = find({ shortEntry(OrientationTag, 6, order) }, { shortEntry(OrientationTag, 1, order) });
+	REQUIRE(ownOrientation);
+	CHECK(ownOrientation->orientation == QImageIOHandler::TransformationNone);
+}
+
+TEST_CASE("findTiffImageBehindPreview: empty unless IFD0 is a thumbnail of a larger image", "[tiffpreviews]")
+{
+	constexpr ByteOrder order = ByteOrder::Little;
+	// IFD0 holds an image of firstSize; the IFD chained after it, one of nextSize
+	const auto finds = [&](QSize firstSize, uint32_t firstSubfileType, QSize nextSize, uint32_t nextSubfileType) {
+		const std::vector<TestEntry> first = grayImageEntries(order, firstSize, 0, firstSubfileType);
+		const uint32_t next = 8 + ifdSize(first.size());
+		const QByteArray tiff = tiffHeader(order) + ifdAt(order, 8, first, next) + ifdAt(order, next, grayImageEntries(order, nextSize, 0, nextSubfileType));
+		return findTiffImageBehindPreview(readerOf(tiff)).has_value();
+	};
+	const QSize small{ 60, 40 }, large{ 600, 400 };
+
+	CHECK(finds(small, 1, large, 0));
+	CHECK(finds(small, 1, large, 2)); // a page of a multi-page file
+	CHECK_FALSE(finds(small, 0, large, 0)); // two pages
+	CHECK_FALSE(finds(large, 0, small, 1)); // the usual order
+	CHECK_FALSE(finds(large, 1, large, 0)); // no more pixels: page 1 marked wrongly
+	CHECK_FALSE(finds(small, 1, large, 1)); // another thumbnail
+	CHECK_FALSE(finds(small, 1, large, 4)); // a transparency mask
+	CHECK_FALSE(findTiffImageBehindPreview(readerOf("not a TIFF")));
+
+	// The larger of two SubIFDs
+	const std::vector<TestEntry> thumbnail = withEntry(grayImageEntries(order, small, 0, 1), { SubIfdsTag, LongType, 2, QByteArray(8, '\0') });
+	const uint32_t firstSubIfd = 8 + ifdSize(thumbnail.size()) + 8, secondSubIfd = firstSubIfd + ifdSize(9);
+	const QByteArray tiff = tiffHeader(order)
+		+ ifdAt(order, 8, withEntry(thumbnail, { SubIfdsTag, LongType, 2, bytesOf(firstSubIfd, order) + bytesOf(secondSubIfd, order) }))
+		+ ifdAt(order, firstSubIfd, grayImageEntries(order, { 300, 200 }, 0, 0)) + ifdAt(order, secondSubIfd, grayImageEntries(order, large, 0, 0));
+	const std::optional<TiffFullSizeImage> image = findTiffImageBehindPreview(readerOf(tiff));
+	REQUIRE(image);
+	CHECK(image->ifdOffset == secondSubIfd);
+}
+
+TEST_CASE("findTiffPreviews: a file that starts with its thumbnail offers that and no other page's", "[tiffpreviews]")
+{
+	const ByteOrder order = GENERATE(ByteOrder::Little, ByteOrder::Big);
+	const FullSizeIfd placement = GENERATE(FullSizeIfd::SubIfd, FullSizeIfd::Chained);
+	const TiffPreviews previews = findTiffPreviews(readerOf(tiffWithThumbnailFirst(order, placement, {}, { shortEntry(OrientationTag, 6, order) })));
+	REQUIRE(previews.images.size() == 1);
+	CHECK(previews.images[0].size == QSize{ 8, 4 });
+	CHECK(previews.images[0].bitmapSamples == 1);
+	CHECK(previews.orientation == QImageIOHandler::TransformationRotate90); // only the full-size image states it
+
+	// Two pages, each a thumbnail in the IFD chain with its full-size image in a SubIFD
+	const uint32_t secondThumbnail = 8 + ifdSize(10), firstPage = secondThumbnail + ifdSize(10), secondPage = firstPage + ifdSize(9);
+	const auto thumbnailIfd = [&](uint32_t offset, QSize size, uint32_t page, uint32_t next) {
+		return ifdAt(order, offset, withEntry(grayImageEntries(order, size, 0, 1), longEntry(SubIfdsTag, page, order)), next);
+	};
+	const QByteArray twoPages = tiffHeader(order) + thumbnailIfd(8, { 60, 40 }, firstPage, secondThumbnail) + thumbnailIfd(secondThumbnail, { 61, 41 }, secondPage, 0)
+		+ ifdAt(order, firstPage, grayImageEntries(order, { 600, 400 }, 0, 2)) + ifdAt(order, secondPage, grayImageEntries(order, { 610, 410 }, 0, 2));
+	const std::vector<TiffPreview> firstPagePreviews = previewsOf(twoPages);
+	REQUIRE(firstPagePreviews.size() == 1);
+	CHECK(firstPagePreviews[0].size == QSize{ 60, 40 });
 }

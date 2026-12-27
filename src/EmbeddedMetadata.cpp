@@ -1,6 +1,7 @@
 #include "EmbeddedMetadata.h"
 #include "ExifValues.h"
 #include "Jpeg.h"
+#include "TiffPreviews.h"
 
 DISABLE_COMPILER_WARNINGS
 #include <QtEndian>
@@ -13,6 +14,7 @@ RESTORE_COMPILER_WARNINGS
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <ranges>
 #include <variant>
 #include <vector>
@@ -171,7 +173,8 @@ std::optional<Channels> tiffChannels(const ExifTags& tags)
 
 EmbeddedMetadata readTiff(QByteArrayView tiff)
 {
-	EmbeddedMetadata metadata{ .exif = exifTagsFromTiff(tiff) };
+	const std::optional<TiffFullSizeImage> behindPreview = findTiffImageBehindPreview(rangeReaderOf(tiff));
+	EmbeddedMetadata metadata{ .exif = behindPreview ? exifTagsFromTiff(tiff, behindPreview->ifdOffset) : exifTagsFromTiff(tiff) };
 	const auto profile = std::ranges::find_if(metadata.exif.entries, [](const ExifEntry& entry) {
 		return entry.directory == ExifDirectory::Ifd0 && entry.tag == InterColorProfileTag;
 	});

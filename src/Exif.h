@@ -58,6 +58,10 @@ struct ExifTags
 [[nodiscard]] ExifTags exifTagsFromApp1(QByteArrayView payload);
 // As exifTagsFromApp1(), for a TIFF structure without the APP1 header: a TIFF file, or a PNG's eXIf chunk
 [[nodiscard]] ExifTags exifTagsFromTiff(QByteArrayView tiff);
+// As above, for a TIFF file whose IFD0 holds only a smaller copy of the image at imageIfd: see findTiffImageBehindPreview().
+// The Ifd0 entries are imageIfd's. Tags that imageIfd and its sub-IFDs do not state are taken from IFD0 and its sub-IFDs:
+// from IFD0 itself only those that describe the picture, not how it is stored.
+[[nodiscard]] ExifTags exifTagsFromTiff(QByteArrayView tiff, uint32_t imageIfd);
 // As ExifMetadata::adobeRgb, for EXIF from any format
 [[nodiscard]] bool declaresAdobeRgb(const ExifTags& tags) noexcept;
 // A TIFF file's pages: the IFDs chained from IFD0 by their next-IFD offsets, less those NewSubfileType or the older SubfileType marks

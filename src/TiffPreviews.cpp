@@ -8,6 +8,7 @@ RESTORE_COMPILER_WARNINGS
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -21,13 +22,15 @@ constexpr uint16_t NewSubfileTypeTag = 0x00FE, SubfileTypeTag = 0x00FF, ImageWid
 	StripByteCountsTag = 0x0117, PlanarConfigurationTag = 0x011C, SubIfdsTag = 0x014A, JpegTablesTag = 0x015B, PhotoshopTag = 0x8649;
 constexpr uint16_t ByteType = 1, ShortType = 3, LongType = 4, UndefinedType = 7, IfdType = 13;
 
-// Limits on what a file can make findTiffPreviews() read
+// Limits on what a file can make a search through its IFDs read
 constexpr size_t MaxSubIfds = 16;
 constexpr int MaxChainedIfds = 16;
 constexpr uint32_t MaxJpegTablesSize = 64 * 1024;
 constexpr int MaxPhotoshopResources = 1024;
 
 constexpr uint32_t MaxPreviewSide = 65535; // a JPEG's limit
+constexpr uint32_t MaxImageSide = std::numeric_limits<int>::max();
+constexpr uint32_t TransparencyMask = 4; // NewSubfileType's bit 2
 constexpr QByteArrayView Soi{ "\xFF\xD8", 2 }, Eoi{ "\xFF\xD9", 2 };
 
 struct Field
@@ -145,10 +148,21 @@ bool isReducedResolution(const TiffFile& tiff, const Ifd& ifd)
 	return (tiff.value(ifd, NewSubfileTypeTag).value_or(0) & 1) != 0 || tiff.value(ifd, SubfileTypeTag) == 2u;
 }
 
+// Empty when ifd does not state it
+QSize storedSize(const TiffFile& tiff, const Ifd& ifd)
+{
+	const uint32_t width = tiff.value(ifd, ImageWidthTag).value_or(0), height = tiff.value(ifd, ImageLengthTag).value_or(0);
+	return width <= MaxImageSide && height <= MaxImageSide ? QSize{ static_cast<int>(width), static_cast<int>(height) } : QSize{ 0, 0 };
+}
+
+int64_t pixelCount(QSize size)
+{
+	return int64_t{ size.width() } * size.height();
+}
+
 // ifd's image when it is a preview findTiffPreviews() hands out
 std::optional<TiffPreview> reducedResolutionPreview(const TiffFile& tiff, const Ifd& ifd)
 {
-	constexpr uint32_t TransparencyMask = 4; // NewSubfileType's bit 2
 	constexpr uint32_t NoCompression = 1, JpegCompression = 7, GrayPhotometric = 1, RgbPhotometric = 2, YCbCrPhotometric = 6, ChunkyPlanes = 1;
 	const auto value = [&](uint16_t tag) { return tiff.value(ifd, tag); };
 
@@ -252,6 +266,13 @@ std::optional<TiffPreview> photoshopThumbnail(const TiffFile& tiff, const Field&
 
 } // namespace
 
+FileRangeReader rangeReaderOf(QByteArrayView file)
+{
+	return [file](int64_t offset, qsizetype size) {
+		return offset >= 0 && offset < file.size() && size > 0 ? file.sliced(offset, std::min<qsizetype>(size, file.size() - offset)).toByteArray() : QByteArray{};
+	};
+}
+
 TiffPreviews findTiffPreviews(const FileRangeReader& read)
 {
 	const TiffFile tiff{ read };
@@ -259,11 +280,19 @@ TiffPreviews findTiffPreviews(const FileRangeReader& read)
 	if (!ifd0)
 		return {};
 
-	TiffPreviews previews{ .orientation = transformationsForExifOrientation(static_cast<uint16_t>(tiff.value(*ifd0, OrientationTag).value_or(1))) };
+	const std::optional<TiffFullSizeImage> behindPreview = findTiffImageBehindPreview(read);
+	TiffPreviews previews;
+	if (const std::optional<uint32_t> orientation = tiff.value(*ifd0, OrientationTag))
+		previews.orientation = transformationsForExifOrientation(static_cast<uint16_t>(*orientation));
+	else if (behindPreview)
+		previews.orientation = behindPreview->orientation;
 	const auto addPreview = [&](std::optional<TiffPreview> preview) {
 		if (preview)
 			previews.images.push_back(std::move(*preview));
 	};
+
+	if (behindPreview)
+		addPreview(reducedResolutionPreview(tiff, *ifd0));
 
 	if (const Field* subIfds = ifd0->field(SubIfdsTag))
 	{
@@ -274,8 +303,9 @@ TiffPreviews findTiffPreviews(const FileRangeReader& read)
 		}
 	}
 
-	// The chain ends, or goes on to the next page, at the first IFD that is not a smaller copy
-	int64_t offset = ifd0->next;
+	// The chain ends, or goes on to the next page, at the first IFD that is not a smaller copy.
+	// Not after a file's starting preview: the next smaller copy can be the next page's.
+	int64_t offset = behindPreview ? 0 : ifd0->next;
 	for (int i = 0; i < MaxChainedIfds && offset != 0; ++i)
 	{
 		const std::optional<Ifd> ifd = tiff.ifdAt(offset);
@@ -289,6 +319,48 @@ TiffPreviews findTiffPreviews(const FileRangeReader& read)
 	if (const Field* photoshop = ifd0->field(PhotoshopTag))
 		addPreview(photoshopThumbnail(tiff, *photoshop));
 	return previews;
+}
+
+std::optional<TiffFullSizeImage> findTiffImageBehindPreview(const FileRangeReader& read)
+{
+	const TiffFile tiff{ read };
+	const std::optional<Ifd> ifd0 = tiff.ifdAt(tiff.firstIfd());
+	if (!ifd0 || !isReducedResolution(tiff, *ifd0))
+		return std::nullopt;
+
+	const auto orientation = [&](const Ifd& ifd) { return tiff.value(ifd, OrientationTag); };
+	TiffFullSizeImage image{ .size = storedSize(tiff, *ifd0) }; // the preview, until a larger image is found
+	const auto takeIfLarger = [&](uint32_t offset, const Ifd& ifd) {
+		const QSize size = storedSize(tiff, ifd);
+		if ((tiff.value(ifd, NewSubfileTypeTag).value_or(0) & TransparencyMask) != 0 || pixelCount(size) <= pixelCount(image.size))
+			return;
+		const uint32_t exifOrientation = orientation(ifd).value_or(orientation(*ifd0).value_or(1));
+		image = { .ifdOffset = offset, .size = size, .orientation = transformationsForExifOrientation(static_cast<uint16_t>(exifOrientation)) };
+	};
+
+	if (const Field* subIfds = ifd0->field(SubIfdsTag))
+	{
+		for (const uint32_t offset : tiff.values(*subIfds, MaxSubIfds))
+		{
+			if (const std::optional<Ifd> ifd = tiff.ifdAt(offset); ifd && !isReducedResolution(tiff, *ifd))
+				takeIfLarger(offset, *ifd);
+		}
+	}
+
+	int64_t offset = ifd0->next;
+	for (int i = 0; i < MaxChainedIfds && offset != 0 && image.ifdOffset == 0; ++i)
+	{
+		const std::optional<Ifd> ifd = tiff.ifdAt(offset);
+		if (!ifd)
+			break;
+		if (!isReducedResolution(tiff, *ifd))
+		{
+			takeIfLarger(static_cast<uint32_t>(offset), *ifd);
+			break;
+		}
+		offset = ifd->next;
+	}
+	return image.ifdOffset != 0 ? std::optional{ image } : std::nullopt;
 }
 
 QByteArray jpegWithTables(QByteArrayView jpegTables, QByteArray jpeg)
