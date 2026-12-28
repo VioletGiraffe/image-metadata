@@ -16,10 +16,12 @@ inline constexpr QByteArrayView JpegXmpHeader{ "http://ns.adobe.com/xap/1.0/\0",
 // The keyword of a PNG's text chunk holding the packet
 inline constexpr QByteArrayView PngXmpKeyword{ "XML:com.adobe.xmp" };
 
+// The longest packet descriptiveXmp() reads: parsing a hostile one takes time quadratic in its size, about 10 s at this size
+inline constexpr qsizetype MaxXmpSize = 1024 * 1024;
 // A new packet with only those of packet's fields that stay true for a converted copy of the image: what it shows, its rating, its author
 // and rights. The list is explicit: other fields describe the source file, such as its orientation, the raw settings still to be applied, or
 // a video or a gain map stored after the image.
-// Empty when packet has no such field or is not well-formed.
+// Empty when packet has no such field, is not well-formed or is longer than MaxXmpSize.
 [[nodiscard]] QByteArray descriptiveXmp(const QByteArray& packet);
 
 // The longest packet jpegWithXmp() can write

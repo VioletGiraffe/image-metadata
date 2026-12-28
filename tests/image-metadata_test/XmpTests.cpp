@@ -70,6 +70,14 @@ TEST_CASE("descriptiveXmp: empty without a descriptive field; for damaged XML; w
 	CHECK(descriptiveXmp(packetWith("", Keywords + "<xmp:Label>&undefined;</xmp:Label>")).isEmpty());
 }
 
+TEST_CASE("descriptiveXmp: reads a packet of MaxXmpSize; none longer", "[xmp]")
+{
+	const QByteArray packet = packetWith("", Keywords);
+	const QByteArray longest = packet + QByteArray(MaxXmpSize - packet.size(), ' ');
+	CHECK(descriptiveXmp(longest) == descriptiveXmp(packet));
+	CHECK(descriptiveXmp(longest + ' ').isEmpty());
+}
+
 TEST_CASE("readEmbeddedMetadata: the XMP of a JPEG; a PNG; a TIFF; a WebP", "[xmp]")
 {
 	const QByteArray packet = packetWith("", Keywords);

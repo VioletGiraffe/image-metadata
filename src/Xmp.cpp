@@ -94,6 +94,9 @@ void copyElement(QXmlStreamReader& reader, QXmlStreamWriter& writer)
 
 QByteArray descriptiveXmp(const QByteArray& packet)
 {
+	if (packet.size() > MaxXmpSize)
+		return {};
+
 	QXmlStreamReader reader{ packet };
 	const auto isRdf = [&reader](QStringView name) { return reader.namespaceUri() == RdfNamespace && reader.name() == name; };
 	while (!reader.atEnd() && !(reader.isStartElement() && isRdf(u"RDF")))
