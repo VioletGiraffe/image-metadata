@@ -22,6 +22,7 @@ struct ExifMetadata
 	QImageIOHandler::Transformations orientation = QImageIOHandler::TransformationNone;
 	// ColorSpace 2, or uncalibrated with the DCF interoperability index R03: cameras mark Adobe RGB so without embedding a profile
 	bool adobeRgb = false;
+	QSize dotsPerMeter; // IFD0's XResolution and YResolution; empty unless both are stated, per inch or centimeter
 };
 
 // jpeg starts with SOI. What the file's EXIF does not state keeps its default.

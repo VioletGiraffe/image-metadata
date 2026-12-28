@@ -27,6 +27,9 @@ namespace {
 
 constexpr uint16_t MakeTag = 0x010F;
 constexpr uint16_t OrientationTag = 0x0112;
+constexpr uint16_t XResolutionTag = 0x011A;
+constexpr uint16_t YResolutionTag = 0x011B;
+constexpr uint16_t ResolutionUnitTag = 0x0128;
 constexpr uint16_t ExifIfdTag = 0x8769;
 constexpr uint16_t GpsIfdTag = 0x8825;
 constexpr uint16_t MakerNoteTag = 0x927C;
@@ -173,9 +176,9 @@ bool isDescriptiveIfd0Tag(uint16_t tag) noexcept
 		MakeTag,
 		0x0110, // Model
 		OrientationTag,
-		0x011A, // XResolution
-		0x011B, // YResolution
-		0x0128, // ResolutionUnit
+		XResolutionTag,
+		YResolutionTag,
+		ResolutionUnitTag,
 		0x0131, // Software
 		0x0132, // DateTime
 		0x013B, // Artist
@@ -197,6 +200,15 @@ bool isAdobeRgbDeclaration(std::optional<uint16_t> colorSpace, bool interoperabi
 	return colorSpace == 2 || (colorSpace == 0xFFFF && interoperabilityIndexR03);
 }
 
+// resolutionUnit: ResolutionUnit's value. Empty for a unit that is no length, or a density outside int's range.
+QSize dotsPerMeterFrom(double xResolution, double yResolution, uint16_t resolutionUnit) noexcept
+{
+	const double unitsPerMeter = resolutionUnit == 2 ? 100 / 2.54 : resolutionUnit == 3 ? 100 : 0; // inch, centimeter
+	const double x = xResolution * unitsPerMeter, y = yResolution * unitsPerMeter;
+	const auto isValid = [](double density) { return density >= 1 && density < std::numeric_limits<int>::max(); };
+	return isValid(x) && isValid(y) ? QSize{ qRound(x), qRound(y) } : QSize{};
+}
+
 ExifMetadata metadataFromExifTiff(QByteArrayView bytes) noexcept
 {
 	const std::optional<TiffView> tiff = tiffView(bytes);
@@ -206,16 +218,30 @@ ExifMetadata metadataFromExifTiff(QByteArrayView bytes) noexcept
 	ExifMetadata metadata;
 	std::optional<uint16_t> colorSpace;
 	bool interoperabilityIndexR03 = false;
+	double xResolution = 0, yResolution = 0;
+	uint16_t resolutionUnit = 2; // TIFF's default: inch
+	const auto rationalAt = [&](qsizetype offset) {
+		const uint32_t denominator = tiff->read32(offset + 4);
+		return denominator != 0 ? static_cast<double>(tiff->read32(offset)) / denominator : 0;
+	};
 	forEachEntry(*tiff, [&](const LocatedEntry& entry) {
 		const bool isShort = entry.type == ShortType && entry.count >= 1;
+		const bool isIfd0Rational = entry.directory == ExifDirectory::Ifd0 && entry.type == RationalType && entry.count >= 1;
 		if (entry.directory == ExifDirectory::Ifd0 && entry.tag == OrientationTag && isShort)
 			metadata.orientation = transformationsForExifOrientation(tiff->read16(entry.valueOffset));
+		else if (entry.directory == ExifDirectory::Ifd0 && entry.tag == ResolutionUnitTag && isShort)
+			resolutionUnit = tiff->read16(entry.valueOffset);
+		else if (isIfd0Rational && entry.tag == XResolutionTag)
+			xResolution = rationalAt(entry.valueOffset);
+		else if (isIfd0Rational && entry.tag == YResolutionTag)
+			yResolution = rationalAt(entry.valueOffset);
 		else if (entry.directory == ExifDirectory::Exif && entry.tag == ColorSpaceTag && isShort)
 			colorSpace = tiff->read16(entry.valueOffset);
 		else if (entry.directory == ExifDirectory::Interoperability && entry.tag == InteroperabilityIndexTag)
 			interoperabilityIndexR03 = tiff->bytes.sliced(entry.valueOffset, entry.valueSize).startsWith("R03");
 	});
 	metadata.adobeRgb = isAdobeRgbDeclaration(colorSpace, interoperabilityIndexR03);
+	metadata.dotsPerMeter = dotsPerMeterFrom(xResolution, yResolution, resolutionUnit);
 	return metadata;
 }
 

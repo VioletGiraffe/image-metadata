@@ -240,6 +240,35 @@ TEST_CASE("readJpegExif orientation: malformed input yields none", "[exif]")
 	}
 }
 
+TEST_CASE("readJpegExif resolution: both densities per inch or centimeter; empty otherwise", "[exif]")
+{
+	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
+	{
+		const bool littleEndian = order == ByteOrder::Little;
+		CAPTURE(littleEndian);
+		const auto density = [order](uint16_t tag, uint32_t numerator, uint32_t denominator) {
+			return TestEntry{ tag, RationalType, 1, bytesOf(numerator, order) + bytesOf(denominator, order) };
+		};
+		const auto dotsPerMeter = [order](const std::vector<TestEntry>& ifd0, const std::vector<TestEntry>& ifd1 = {}) {
+			return readJpegExif(jpegFile(exifSegment(tiffWithIfds(order, ifd0, {}, {}, {}, ifd1)))).dotsPerMeter;
+		};
+		const TestEntry x = density(0x011A, 300, 1), y = density(0x011B, 1440, 10);
+		const auto unit = [order](uint16_t value) { return shortEntry(0x0128, value, order); };
+
+		CHECK(dotsPerMeter({ x, y, unit(2) }) == QSize{ 11811, 5669 });
+		CHECK(dotsPerMeter({ x, y }) == QSize{ 11811, 5669 }); // inch is the default
+		CHECK(dotsPerMeter({ x, y, unit(3) }) == QSize{ 30000, 14400 });
+
+		CHECK(dotsPerMeter({ x, y, unit(1) }).isEmpty()); // no absolute unit
+		CHECK(dotsPerMeter({ x, unit(2) }).isEmpty());
+		CHECK(dotsPerMeter({ density(0x011A, 300, 0), y, unit(2) }).isEmpty());
+		CHECK(dotsPerMeter({ density(0x011A, 0, 1), y, unit(2) }).isEmpty());
+		CHECK(dotsPerMeter({ density(0x011A, 0xFFFFFFFF, 1), y, unit(2) }).isEmpty());
+		CHECK(dotsPerMeter({ shortEntry(0x011A, 300, order), y, unit(2) }).isEmpty());
+		CHECK(dotsPerMeter({ shortEntry(OrientationTag, 1, order) }, { x, y, unit(2) }).isEmpty()); // the thumbnail's
+	}
+}
+
 TEST_CASE("readJpegExif and declaresAdobeRgb: ColorSpace 2 or uncalibrated with the interoperability index R03", "[exif]")
 {
 	for (const ByteOrder order : { ByteOrder::Little, ByteOrder::Big })
