@@ -1,5 +1,6 @@
 #include "Jpeg.h"
 #include "Exif.h"
+#include "assert/advanced_assert.h"
 
 #include <algorithm>
 #include <array>
@@ -296,6 +297,30 @@ JpegUprightSizeRead JpegUprightSizeReader::read(QByteArrayView data) noexcept
 QSize readJpegUprightSize(QByteArrayView jpeg) noexcept
 {
 	return JpegUprightSizeReader{}.read(jpeg).size;
+}
+
+QByteArray jpegWithApp1(QByteArrayView jpeg, QByteArrayView payload)
+{
+	assert_and_return_r(jpeg.startsWith("\xFF\xD8") && payload.size() <= MaxJpegSegmentPayloadSize, jpeg.toByteArray());
+
+	// JFIF requires its APP0 right after SOI
+	qsizetype insertAt = 2;
+	if (jpeg.size() >= 6 && static_cast<uchar>(jpeg[2]) == 0xFF && static_cast<uchar>(jpeg[3]) == 0xE0)
+	{
+		if (const qsizetype app0End = 4 + qsizetype{ qFromBigEndian<uint16_t>(jpeg.data() + 4) }; app0End <= jpeg.size())
+			insertAt = app0End;
+	}
+
+	QByteArray length(2, Qt::Uninitialized);
+	qToBigEndian(static_cast<uint16_t>(payload.size() + 2), length.data()); // the length counts its own two bytes
+	QByteArray result;
+	result.reserve(jpeg.size() + 4 + payload.size());
+	result += jpeg.first(insertAt);
+	result += "\xFF\xE1";
+	result += length;
+	result += payload;
+	result += jpeg.sliced(insertAt);
+	return result;
 }
 
 } // namespace ImageMetadata

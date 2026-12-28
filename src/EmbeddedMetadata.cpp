@@ -1,8 +1,10 @@
 #include "EmbeddedMetadata.h"
 #include "ExifValues.h"
 #include "Jpeg.h"
+#include "PngStructure.h"
 #include "TiffPreviews.h"
 #include "TiffStructure.h"
+#include "Xmp.h"
 
 DISABLE_COMPILER_WARNINGS
 #include <QtEndian>
@@ -25,9 +27,8 @@ namespace ImageMetadata {
 namespace {
 
 constexpr QByteArrayView ExifHeader{ "Exif\0\0", 6 };
-constexpr QByteArrayView PngSignature{ "\x89PNG\r\n\x1A\n", 8 };
 constexpr uint16_t BitsPerSampleTag = 0x0102, PhotometricInterpretationTag = 0x0106, OrientationTag = 0x0112, SamplesPerPixelTag = 0x0115, InkSetTag = 0x014C,
-	ExtraSamplesTag = 0x0152, SampleFormatTag = 0x0153, InterColorProfileTag = 0x8773;
+	ExtraSamplesTag = 0x0152, SampleFormatTag = 0x0153, InterColorProfileTag = 0x8773, XmpTag = 0x02BC;
 
 // A PNG's eXIf or a WebP's EXIF chunk: a TIFF structure, after APP1's header when the writer added one
 ExifTags exifTagsFromChunk(QByteArrayView chunk)
@@ -65,7 +66,9 @@ EmbeddedMetadata readJpeg(QByteArrayView jpeg)
 	std::map<int, QByteArrayView> iccParts;
 	int iccPartCount = 0;
 	forEachJpegSegment(jpeg, [&](uchar marker, QByteArrayView payload) {
-		if (marker == 0xE1 && metadata.exif.entries.empty()) // APP1
+		if (marker == 0xE1 && metadata.xmp.isEmpty() && payload.startsWith(JpegXmpHeader)) // APP1
+			metadata.xmp = payload.sliced(JpegXmpHeader.size()).toByteArray();
+		else if (marker == 0xE1 && metadata.exif.entries.empty())
 			metadata.exif = exifTagsFromApp1(payload);
 		else if (marker == 0xE2 && payload.size() > IccHeader.size() + 2 && payload.startsWith(IccHeader))
 		{
@@ -181,11 +184,14 @@ EmbeddedMetadata readTiff(QByteArrayView tiff)
 {
 	const std::optional<TiffFullSizeImage> behindPreview = findTiffImageBehindPreview(rangeReaderOf(tiff));
 	EmbeddedMetadata metadata{ .exif = behindPreview ? exifTagsFromTiff(tiff, behindPreview->ifdOffset) : exifTagsFromTiff(tiff) };
-	const auto profile = std::ranges::find_if(metadata.exif.entries, [](const ExifEntry& entry) {
-		return entry.directory == ExifDirectory::Ifd0 && entry.tag == InterColorProfileTag;
-	});
-	if (profile != metadata.exif.entries.end())
-		metadata.iccProfile = profile->value;
+	const auto ifd0Value = [](const ExifTags& tags, uint16_t tag) {
+		const auto entry = std::ranges::find_if(tags.entries, [tag](const ExifEntry& e) { return e.directory == ExifDirectory::Ifd0 && e.tag == tag; });
+		return entry != tags.entries.end() ? entry->value : QByteArray{};
+	};
+	metadata.iccProfile = ifd0Value(metadata.exif, InterColorProfileTag);
+	metadata.xmp = ifd0Value(metadata.exif, XmpTag);
+	if (metadata.xmp.isEmpty() && behindPreview)
+		metadata.xmp = ifd0Value(exifTagsFromTiff(tiff), XmpTag);
 
 	metadata.bitDepth = tiffBitDepth(metadata.exif);
 	metadata.channels = tiffChannels(metadata.exif);
@@ -203,17 +209,41 @@ EmbeddedMetadata readTiff(QByteArrayView tiff)
 	return metadata;
 }
 
-// An iCCP chunk's: a keyword, NUL, the compression method, then the profile compressed with zlib
-QByteArray iccProfileFromIccp(QByteArrayView chunk)
+QByteArray inflated(QByteArrayView zlibStream)
+{
+	// qUncompress takes the uncompressed size first, big-endian, as a hint only
+	QByteArray compressed(4, '\0');
+	compressed.append(zlibStream);
+	return qUncompress(compressed);
+}
+
+// An iCCP or a zTXt chunk's: a keyword, NUL, the compression method, then the data compressed with zlib
+QByteArray inflatedAfterKeyword(QByteArrayView chunk)
 {
 	const qsizetype keywordEnd = chunk.indexOf('\0');
 	if (keywordEnd < 1 || keywordEnd + 2 > chunk.size() || chunk[keywordEnd + 1] != 0) // 0: zlib
 		return {};
+	return inflated(chunk.sliced(keywordEnd + 2));
+}
 
-	// qUncompress takes the uncompressed size first, big-endian, as a hint only
-	QByteArray compressed(4, '\0');
-	compressed.append(chunk.sliced(keywordEnd + 2));
-	return qUncompress(compressed);
+// The XMP packet a text chunk holds, empty for another text. The specification requires an iTXt; Qt's writer also makes the other two.
+QByteArray xmpFromPngText(QByteArrayView type, QByteArrayView chunk)
+{
+	const qsizetype keywordEnd = PngXmpKeyword.size();
+	if (chunk.size() <= keywordEnd || !chunk.startsWith(PngXmpKeyword) || chunk[keywordEnd] != '\0')
+		return {};
+	if (type == "tEXt")
+		return chunk.sliced(keywordEnd + 1).toByteArray();
+	if (type == "zTXt")
+		return inflatedAfterKeyword(chunk);
+
+	// iTXt: the compression flag and method, then the language tag and the translated keyword, each ended by NUL
+	const qsizetype languageEnd = chunk.indexOf('\0', keywordEnd + 3);
+	const qsizetype textStart = languageEnd >= 0 ? chunk.indexOf('\0', languageEnd + 1) + 1 : 0;
+	if (textStart == 0)
+		return {};
+	const QByteArrayView text = chunk.sliced(textStart);
+	return chunk[keywordEnd + 1] != 0 ? inflated(text) : text.toByteArray();
 }
 
 // IHDR's color type; absent for a value the specification does not define
@@ -236,22 +266,6 @@ std::optional<Channels> pngChannels(uchar colorType)
 	}
 }
 
-// After the signature, each chunk is its data's big-endian length, its type, the data, then a CRC. Ends before IEND.
-template <typename Visitor>
-void forEachPngChunk(QByteArrayView png, const Visitor& visit)
-{
-	for (qsizetype pos = PngSignature.size(); pos + 12 <= png.size();)
-	{
-		const qsizetype length = qFromBigEndian<uint32_t>(png.data() + pos);
-		const QByteArrayView type = png.sliced(pos + 4, 4);
-		if (length > png.size() - pos - 12 || type == "IEND")
-			break;
-
-		visit(type, png.sliced(pos + 8, length));
-		pos += 12 + length;
-	}
-}
-
 EmbeddedMetadata readPng(QByteArrayView png)
 {
 	EmbeddedMetadata metadata;
@@ -270,7 +284,9 @@ EmbeddedMetadata readPng(QByteArrayView png)
 		else if (type == "eXIf")
 			metadata.exif = exifTagsFromChunk(data);
 		else if (type == "iCCP")
-			metadata.iccProfile = iccProfileFromIccp(data);
+			metadata.iccProfile = inflatedAfterKeyword(data);
+		else if ((type == "iTXt" || type == "zTXt" || type == "tEXt") && metadata.xmp.isEmpty())
+			metadata.xmp = xmpFromPngText(type, data);
 	});
 
 	// The specification allows tRNS only for color types without alpha
@@ -319,6 +335,8 @@ EmbeddedMetadata readWebP(QByteArrayView webp)
 			metadata.exif = exifTagsFromChunk(data);
 		else if (type == "ICCP")
 			metadata.iccProfile = data.toByteArray();
+		else if (type == "XMP ")
+			metadata.xmp = data.toByteArray();
 		else if (type == "VP8X" && !data.empty() && (static_cast<uchar>(data[0]) & 0x10) != 0) // the alpha flag
 			alpha = true;
 		else if (type == "ANMF" && !lossless && data.size() > 16) // an animation frame: its position, size, duration and flags, then its image chunks

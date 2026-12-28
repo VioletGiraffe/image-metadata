@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Jpeg.h"
 #include "compiler/compiler_warnings_control.h"
 
 DISABLE_COMPILER_WARNINGS
@@ -102,9 +103,9 @@ void prepareExifTagsForOutput(ExifTags& tags, QSize uprightOutputSize);
 // jpeg's own EXIF is copied, its orientation and pixel dimensions set in place, and its thumbnail unlinked when the source was not
 // upright: in place, the MakerNote's offsets stay valid.
 [[nodiscard]] QByteArray jpegExifTiffForOutput(QByteArrayView jpeg, QSize uprightOutputSize);
-// The longest TIFF structure jpegWithExif() can write: an APP1 segment holds 65533 bytes, 6 of them EXIF's header
-inline constexpr qsizetype MaxJpegExifTiffSize = 65527;
-// jpeg with an APP1 segment holding exifTiff inserted after SOI, and after APP0 when present. jpeg starts with SOI and holds no EXIF.
+// The longest TIFF structure jpegWithExif() can write: 6 of the segment's bytes are EXIF's header
+inline constexpr qsizetype MaxJpegExifTiffSize = MaxJpegSegmentPayloadSize - 6;
+// jpegWithApp1() with exifTiff. jpeg starts with SOI and holds no EXIF.
 // jpeg itself when exifTiff is empty or longer than MaxJpegExifTiffSize.
 [[nodiscard]] QByteArray jpegWithExif(QByteArrayView jpeg, QByteArrayView exifTiff);
 // png with an eXIf chunk holding exifTiff inserted after IHDR. png is a whole file that holds no EXIF.

@@ -42,6 +42,7 @@ SOURCES += \
 	ExifTests.cpp \
 	JpegTests.cpp \
 	MetadataRowsTests.cpp \
-	TiffPreviewsTests.cpp
+	TiffPreviewsTests.cpp \
+	XmpTests.cpp
 
 RESOURCES += data/samples.qrc

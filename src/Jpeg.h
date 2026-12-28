@@ -3,6 +3,7 @@
 #include "compiler/compiler_warnings_control.h"
 
 DISABLE_COMPILER_WARNINGS
+#include <QByteArray>
 #include <QByteArrayView>
 #include <QImageIOHandler>
 #include <QSize>
@@ -153,5 +154,11 @@ private:
 
 // As JpegUprightSizeReader, from the whole data. jpeg starts with SOI.
 [[nodiscard]] QSize readJpegUprightSize(QByteArrayView jpeg) noexcept;
+
+// The most a segment holds after its length field
+inline constexpr qsizetype MaxJpegSegmentPayloadSize = 0xFFFF - 2;
+// jpeg with an APP1 segment holding payload, at most MaxJpegSegmentPayloadSize bytes, inserted after SOI, and after APP0 when present.
+// jpeg starts with SOI.
+[[nodiscard]] QByteArray jpegWithApp1(QByteArrayView jpeg, QByteArrayView payload);
 
 } // namespace ImageMetadata

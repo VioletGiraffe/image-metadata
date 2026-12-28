@@ -1,5 +1,6 @@
 #include "Exif.h"
 #include "Jpeg.h"
+#include "PngStructure.h"
 #include "TiffStructure.h"
 #include "assert/advanced_assert.h"
 
@@ -45,8 +46,6 @@ constexpr uint16_t RationalType = 5;
 constexpr uint16_t SignedRationalType = 10;
 
 constexpr QByteArrayView ExifHeader{ "Exif\0\0", 6 };
-constexpr QByteArrayView PngSignature{ "\x89PNG\r\n\x1A\n", 8 };
-constexpr qsizetype PngIhdrEnd = 8 + 4 + 4 + 13 + 4; // the signature, then IHDR's length, type, data and CRC: always the first chunk
 
 // The sub-IFD a pointer entry of directory leads to; empty when tag is not one of directory's pointers
 std::optional<ExifDirectory> pointedDirectory(ExifDirectory directory, uint16_t tag) noexcept
@@ -281,19 +280,6 @@ QByteArray patchedExifTiff(QByteArrayView exifTiff, QSize uprightOutputSize)
 			store<uint32_t>(patchedTiff + *next, 0, tiff->littleEndian);
 	}
 	return patched;
-}
-
-// CRC-32 as PNG defines it
-uint32_t pngCrc(QByteArrayView data) noexcept
-{
-	uint32_t crc = 0xFFFFFFFF;
-	for (const char byte : data)
-	{
-		crc ^= static_cast<uchar>(byte);
-		for (int bit = 0; bit < 8; ++bit)
-			crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320 : crc >> 1;
-	}
-	return ~crc;
 }
 
 // Reverses the byte order of each value; a RATIONAL is two LONGs
@@ -601,45 +587,19 @@ QByteArray jpegExifTiffForOutput(QByteArrayView jpeg, QSize uprightOutputSize)
 
 QByteArray jpegWithExif(QByteArrayView jpeg, QByteArrayView exifTiff)
 {
-	assert_and_return_r(jpeg.startsWith("\xFF\xD8"), jpeg.toByteArray());
 	if (exifTiff.empty() || exifTiff.size() > MaxJpegExifTiffSize)
 		return jpeg.toByteArray();
 
-	// JFIF requires its APP0 right after SOI
-	qsizetype insertAt = 2;
-	if (jpeg.size() >= 6 && static_cast<uchar>(jpeg[2]) == 0xFF && static_cast<uchar>(jpeg[3]) == 0xE0)
-	{
-		if (const qsizetype app0End = 4 + qsizetype{ qFromBigEndian<uint16_t>(jpeg.data() + 4) }; app0End <= jpeg.size())
-			insertAt = app0End;
-	}
-
-	const qsizetype payloadSize = ExifHeader.size() + exifTiff.size();
-	QByteArray result;
-	result.reserve(jpeg.size() + 4 + payloadSize);
-	result += jpeg.first(insertAt);
-	result += "\xFF\xE1";
-	result += encoded(static_cast<uint16_t>(payloadSize + 2), false); // the length counts its own two bytes
-	result += ExifHeader;
-	result += exifTiff;
-	result += jpeg.sliced(insertAt);
-	return result;
+	QByteArray payload;
+	payload.reserve(ExifHeader.size() + exifTiff.size());
+	payload += ExifHeader;
+	payload += exifTiff;
+	return jpegWithApp1(jpeg, payload);
 }
 
 QByteArray pngWithExif(QByteArray png, QByteArrayView exifTiff)
 {
-	assert_and_return_r(png.startsWith(PngSignature) && png.size() >= PngIhdrEnd, png);
-	if (exifTiff.empty() || exifTiff.size() > std::numeric_limits<int32_t>::max())
-		return png;
-
-	// The data's length, the type, the data, then the CRC of the type and the data
-	QByteArray chunk;
-	chunk.reserve(4 + 4 + exifTiff.size() + 4);
-	chunk += encoded(static_cast<uint32_t>(exifTiff.size()), false);
-	chunk += "eXIf";
-	chunk += exifTiff;
-	chunk += encoded(pngCrc(QByteArrayView{ chunk }.sliced(4)), false);
-	png.insert(PngIhdrEnd, chunk);
-	return png;
+	return pngWithChunk(std::move(png), "eXIf", exifTiff);
 }
 
 } // namespace ImageMetadata

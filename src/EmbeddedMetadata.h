@@ -48,7 +48,7 @@ struct Channels
 	bool operator==(const Channels&) const = default;
 };
 
-// The EXIF, the ICC profile, the bit depth and the channels an image file states; a JPEG's traits
+// The EXIF, the ICC profile, the XMP, the bit depth and the channels an image file states; a JPEG's traits
 struct EmbeddedMetadata
 {
 	// A TIFF's describe its first page, or the full-size image when the file starts with a preview, see findTiffImageBehindPreview():
@@ -57,6 +57,7 @@ struct EmbeddedMetadata
 	// - without IFD1: the IFDs after IFD0 are its other pages or reduced-resolution images, not EXIF's thumbnail.
 	ExifTags exif;
 	QByteArray iccProfile; // empty without one
+	QByteArray xmp;        // the XMP packet, empty without one; a JPEG's without its extended part
 	std::optional<BitDepth> bitDepth; // absent where the file does not state it, or where the samples differ in depth or format
 	std::optional<Channels> channels; // absent where the file does not state them, or states a layout Channels does not name
 	int pageCount = 0; // a TIFF's, as tiffPageCount() counts them; 0 for other formats
