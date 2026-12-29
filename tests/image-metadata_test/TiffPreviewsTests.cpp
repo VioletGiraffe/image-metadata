@@ -118,6 +118,13 @@ TEST_CASE("findTiffPreviews: reduced-resolution JPEG strips in a SubIFD and in t
 	CHECK(previews.images[1].offset == data + 1000);
 	CHECK(previews.images[1].length == 500);
 	CHECK(previews.images[1].jpegTables == jpegTables);
+	CHECK(previews.fullSize.isEmpty()); // IFD0 does not state it
+
+	const std::vector<TestEntry> fullSizeImage = grayImageEntries(order, { 6000, 4000 }, 0, 0);
+	const uint32_t previewIfd = 8 + ifdSize(fullSizeImage.size());
+	const TiffPreviews ofFullSize = findTiffPreviews(readerOf(tiffHeader(order) + ifdAt(order, 8, fullSizeImage, previewIfd) + ifdAt(order, previewIfd, subEntries(0))));
+	CHECK(ofFullSize.images.size() == 1);
+	CHECK(ofFullSize.fullSize == QSize{ 6000, 4000 });
 }
 
 TEST_CASE("findTiffPreviews: a JPEG-compressed image is a preview only when reduced-resolution and in one 8-bit YCbCr or gray strip", "[tiffpreviews]")
@@ -317,6 +324,7 @@ TEST_CASE("findTiffPreviews: a file that starts with its thumbnail offers that a
 	REQUIRE(previews.images.size() == 1);
 	CHECK(previews.images[0].size == QSize{ 8, 4 });
 	CHECK(previews.images[0].bitmapSamples == 1);
+	CHECK(previews.fullSize == QSize{ 64, 32 });
 	CHECK(previews.orientation == QImageIOHandler::TransformationRotate90); // only the full-size image states it
 
 	// Two pages, each a thumbnail in the IFD chain with its full-size image in a SubIFD

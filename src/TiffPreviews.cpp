@@ -281,7 +281,7 @@ TiffPreviews findTiffPreviews(const FileRangeReader& read)
 		return {};
 
 	const std::optional<TiffFullSizeImage> behindPreview = findTiffImageBehindPreview(read);
-	TiffPreviews previews;
+	TiffPreviews previews{ .fullSize = behindPreview ? behindPreview->size : storedSize(tiff, *ifd0) };
 	if (const std::optional<uint32_t> orientation = tiff.value(*ifd0, OrientationTag))
 		previews.orientation = transformationsForExifOrientation(static_cast<uint16_t>(*orientation));
 	else if (behindPreview)

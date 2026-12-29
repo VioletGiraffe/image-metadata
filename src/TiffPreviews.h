@@ -29,6 +29,7 @@ struct TiffPreview
 struct TiffPreviews
 {
 	std::vector<TiffPreview> images; // in the order found
+	QSize fullSize; // of the image they are smaller copies of, as stored; empty when the TIFF does not state it
 	// The first page's. The previews carry none of their own.
 	QImageIOHandler::Transformations orientation = QImageIOHandler::TransformationNone;
 };
