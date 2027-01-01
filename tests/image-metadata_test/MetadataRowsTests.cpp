@@ -147,6 +147,15 @@ TEST_CASE("exifCodeText: the code's name; the number for a code without one", "[
 	CHECK(exifCodeText(1000, meteringModeName) == "1000");
 }
 
+TEST_CASE("makeAndModelText: both joined; the model alone when it starts with the make; either alone", "[metadatarows]")
+{
+	CHECK(makeAndModelText("Apple", "iPhone 15") == "Apple iPhone 15");
+	CHECK(makeAndModelText("CANON", "Canon EOS R5") == "Canon EOS R5");
+	CHECK(makeAndModelText("Canon", {}) == "Canon");
+	CHECK(makeAndModelText({}, "EOS R5") == "EOS R5");
+	CHECK(makeAndModelText({}, {}).isEmpty());
+}
+
 TEST_CASE("captureGroups: Camera then Exposure then Capture then Location; groups without rows left out", "[metadatarows]")
 {
 	CaptureMetadata capture;

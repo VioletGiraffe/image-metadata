@@ -47,14 +47,6 @@ QString rationalText(ExifRational rational)
 	return rational.denominator == 1 ? QString::number(rational.numerator) : QStringLiteral("%1/%2").arg(rational.numerator).arg(rational.denominator);
 }
 
-// first and second joined, or second alone when it starts with first: many models repeat their make
-QString joinedNames(const QString& first, const QString& second)
-{
-	if (first.isEmpty() || second.startsWith(first, Qt::CaseInsensitive))
-		return second;
-	return second.isEmpty() ? first : first + u' ' + second;
-}
-
 QString captureTimeText(const CaptureTime& captureTime)
 {
 	QString text = QLocale{}.toString(captureTime.date, QLocale::ShortFormat) + u' '
@@ -90,10 +82,10 @@ std::vector<MetadataRow> cameraRows(const CaptureMetadata& capture)
 		if (!value.isEmpty())
 			rows.push_back({ std::move(key), std::move(value) });
 	};
-	add(QObject::tr("Camera"), joinedNames(capture.make, capture.model));
+	add(QObject::tr("Camera"), makeAndModelText(capture.make, capture.model));
 	const QString specification = capture.lensSpecification ? lensSpecificationText(*capture.lensSpecification) : QString{};
 	// A lens without a name is described by its specification
-	add(QObject::tr("Lens"), joinedNames(capture.lensMake, capture.lens.isEmpty() ? specification : capture.lens));
+	add(QObject::tr("Lens"), makeAndModelText(capture.lensMake, capture.lens.isEmpty() ? specification : capture.lens));
 	if (!capture.lens.isEmpty())
 		add(QObject::tr("Lens specification"), specification);
 	add(QObject::tr("Camera serial number"), capture.bodySerial);
@@ -250,6 +242,13 @@ void addNonEmptyGroup(std::vector<MetadataGroup>& groups, QString title, std::ve
 }
 
 } // namespace
+
+QString makeAndModelText(const QString& make, const QString& model)
+{
+	if (make.isEmpty() || model.startsWith(make, Qt::CaseInsensitive))
+		return model;
+	return model.isEmpty() ? make : make + u' ' + model;
+}
 
 std::vector<MetadataGroup> captureGroups(const CaptureMetadata& capture)
 {

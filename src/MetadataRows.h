@@ -42,6 +42,9 @@ struct MetadataGroup
 // Such as "3 (YCbCr)", "4 (RGB + alpha)" or "1 (palette + transparency)"
 [[nodiscard]] QString channelsText(const Channels& channels);
 
+// A camera's or a lens's make and model joined, or the model alone when it starts with the make, as many do
+[[nodiscard]] QString makeAndModelText(const QString& make, const QString& model);
+
 // The name name(code) gives, else the number
 [[nodiscard]] QString exifCodeText(uint16_t code, std::string_view (*name)(uint16_t) noexcept);
 
